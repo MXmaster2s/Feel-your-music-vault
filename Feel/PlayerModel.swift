@@ -1,0 +1,771 @@
+import AVFoundation
+import UIKit
+import MediaPlayer
+import Observation
+import QuartzCore
+
+/// Plays one track, reads the note beside it, and drives the three rows of lights.
+@MainActor
+@Observable
+final class PlayerModel {
+    /// The one player: the app's screen, the widget and the Live Activity all drive this.
+    static let shared = PlayerModel()
+    /// Goes up when the sound moves to an AirPlay device; the screen sends a light to the island.
+    var airPlayArrivals = 0
+    var trackName = "No track" { didSet { if trackName != oldValue { updateLive() } } }
+    var lyrics = ""
+    /// The "Rebuilding Feel" guide, shown on the back at launch until a song plays or is picked.
+    var guide = ""
+    var hasPlayed = false
+    /// What the back of the card shows: the guide until a song's note is picked or the song first
+    /// plays, then the .md with the song's name, whole. It is never cleared when Play is pressed.
+    var showGuide = true
+    var revealedWords = 0
+    var backText: String {
+        if lyrics.isEmpty || (showGuide && !hasPlayed) { return guide.isEmpty ? lyrics : guide }
+        return lyrics
+    }
+    /// While the song plays, this many words of the note are lit, one more per light loop (beat);
+    /// nil shows the whole note lit.
+    var litWords: Int? { hasPlayed && !lyrics.isEmpty ? revealedWords : nil }
+    @ObservationIgnored private var lastWordAt: TimeInterval = 0
+
+    var isPlaying = false { didSet { if isPlaying != oldValue { updateLive() } } }
+    /// A Play/Pause press still reaching the speaker (AirPlay to an Apple TV takes seconds):
+    /// the button's border fills over `length` seconds and disappears once the sound has changed.
+    struct Press: Equatable { var start: Date; var length: TimeInterval }
+    var press: Press? { didSet { if press != oldValue { updateLive() } } }
+    @ObservationIgnored private var pressID = 0
+    var current: TimeInterval = 0
+    var duration: TimeInterval = 0
+    var loop = false { didSet { if loop != oldValue { updateLive() } } }
+    /// The iPhone's volume, so it is the volume of whatever Feel plays on (speaker, headphones,
+    /// Apple TV, HomePod). The player itself stays at full.
+    var volume: Float = 0.9 {
+        didSet {
+            if !volumeFromSystem { SystemVolume.shared.set(volume) }
+            if Int((volume * 10).rounded()) != Int((oldValue * 10).rounded()) { updateLive() }
+        }
+    }
+    @ObservationIgnored private var volumeFromSystem = false
+    @ObservationIgnored private var volumeObserver: NSKeyValueObservation?
+
+    /// Volume buttons, Control Center or the device itself changed the volume: the line follows.
+    private func systemVolumeChanged(_ v: Float) {
+        guard abs(v - volume) > 0.004 else { return }
+        volumeFromSystem = true
+        volume = v
+        volumeFromSystem = false
+    }
+    var hasLoaded = false
+    /// The audio files of the opened folder, listed by the "Open file" button.
+    var folderTracks: [URL] = [] { didSet { if folderTracks.isEmpty != oldValue.isEmpty { updateLive() } } }
+    var currentTrack: URL?
+    /// Where the sound is going right now (iPhone speaker, AirPods, a Bluetooth speaker…).
+    var outputName = "iPhone"
+    var outputIcon = "iphone" { didSet { if outputIcon != oldValue { updateLive() } } }
+    /// Goes up each time the person picks a folder or file (not the bundled copy).
+    var loadCount = 0
+
+    /// How many lights are on in each row (0...6).
+    var lit: [Int] = [0, 0, 0]
+    /// The song's frequency map: columns over time, 7 bands each (row 0 = lowest), levels 0...4.
+    var heatmap: [[Int]] = []
+
+    /// Tap tempo: how long the tap window lasts, and the seconds left while it runs.
+    var tapSeconds = 10
+    var tapRemaining: Int?
+
+    /// AVPlayer, not AVAudioPlayer: only AVPlayer takes part in AirPlay 2, so holding the
+    /// iPhone near a HomePod can hand the song over.
+    @ObservationIgnored private var player: AVPlayer?
+    /// Ties the player to iOS's Now Playing, so the system knows which player is Feel's song:
+    /// what AirPlay 2 and Transfer to HomePod act on. Its own info centre and remote commands
+    /// replace the shared ones.
+    @ObservationIgnored private var nowPlaying: MPNowPlayingSession?
+    /// The song as a file Feel owns (AVPlayer plays files, and the picked one may be out of reach later).
+    @ObservationIgnored private var playFile: URL?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    /// How loud the song is, 50 times a second, read from the file when it loads: the beat
+    /// lights follow it, also while the sound plays on an AirPlay device.
+    @ObservationIgnored private var envelope: [Float] = []
+    private static let envelopeRate = 50.0
+    @ObservationIgnored private(set) var folderURL: URL?
+    @ObservationIgnored private var folderNotes: [URL] = []
+    @ObservationIgnored private var routeObserver: NSObjectProtocol?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var tapTimer: Timer?
+    // All three rows run one loop per beat and finish it together:
+    // row 1 on then off (halves), row 2 lights 3 then 6 (halves), row 3 lights 2, 4, 6 (thirds).
+    @ObservationIgnored private var beatStart: TimeInterval = 0
+    @ObservationIgnored private var beatLen: TimeInterval = 0.5
+    @ObservationIgnored private var analysisID = 0
+    @ObservationIgnored private var avg: Float = 0
+    @ObservationIgnored private var dev: Float = 0
+    @ObservationIgnored private var lastBeat: TimeInterval = 0
+    @ObservationIgnored private var taps: [TimeInterval] = []
+    @ObservationIgnored private var tapEnd: TimeInterval = 0
+    @ObservationIgnored private var period: TimeInterval = 0
+    @ObservationIgnored private var nextBeat: TimeInterval = 0
+
+    init() {
+        // Long-form audio: the route AirPlay 2 devices (Apple TV, HomePod) are offered on.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+        let p = AVPlayer()
+        p.volume = 1
+        // Sound only, sent as AirPlay audio: an Apple TV then shows its music screen with Feel's
+        // picture and song, instead of an empty video player (a black screen).
+        p.allowsExternalPlayback = false
+        player = p
+        nowPlaying = MPNowPlayingSession(players: [p])
+        loadBundled()
+        restoreVault()
+        updateRoute()
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?
+                .outputs.contains { $0.portType == .airPlay } ?? false
+            MainActor.assumeIsolated { self?.routeChanged(reason: reason, wasAirPlay: before) }
+        }
+        setupRemoteCommands()
+        systemVolumeChanged(AVAudioSession.sharedInstance().outputVolume)
+        volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
+            let v = s.outputVolume
+            Task { @MainActor in self?.systemVolumeChanged(v) }
+        }
+        AirPlayDirectory.shared.onChange = { [weak self] in self?.updateRoute() }
+    }
+
+    /// Sound moved to an AirPlay device (the system picker, or holding the iPhone near a HomePod
+    /// or Apple TV): play there, and show the light flying to the island.
+    private func routeChanged(reason: AVAudioSession.RouteChangeReason?, wasAirPlay: Bool) {
+        updateRoute()
+        let nowAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        guard nowAirPlay, !wasAirPlay else { return }
+        // The light goes at once, also while iOS's own device list is still open (iOS draws that
+        // list outside Feel and keeps it open after a pick; Feel cannot close it).
+        announceArrival()
+    }
+
+    @ObservationIgnored private var routeAtOpen: String?
+    @ObservationIgnored private var lastArrival = Date.distantPast
+
+    private static var currentRouteID: String {
+        AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid).joined(separator: "+")
+    }
+
+    func routePickerOpened() {
+        routePickerOpen = true
+        routeAtOpen = Self.currentRouteID
+    }
+
+    /// The system device list (opened from the last card) is on screen.
+    @ObservationIgnored var routePickerOpen = false
+
+    func routePickerClosed() {
+        // The list closed: if a device was picked while it was open, the light goes now.
+        let wasOpen = routePickerOpen
+        routePickerOpen = false
+        let airPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        if wasOpen && airPlay && Self.currentRouteID != routeAtOpen { announceArrival() }
+    }
+
+    /// The light flies to the island and flashes there; only then does the song start, so the
+    /// AirPlay device (the TV) lights up after the island.
+    private func announceArrival() {
+        // One light per move, whichever signal (route change or the list closing) comes first.
+        guard Date().timeIntervalSince(lastArrival) > 6 else { return }
+        lastArrival = Date()
+        airPlayArrivals += 1
+        guard !isPlaying else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            if !isPlaying { togglePlay() }
+        }
+    }
+
+    /// Lock Screen, Control Center, AirPlay hand-off and headphone buttons control Feel.
+    private func setupRemoteCommands() {
+        guard let c = nowPlaying?.remoteCommandCenter else { return }
+        c.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in if self?.isPlaying == false { self?.togglePlay() } }
+            return .success
+        }
+        c.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in if self?.isPlaying == true { self?.togglePlay() } }
+            return .success
+        }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlay() }
+            return .success
+        }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let t = e.positionTime
+            Task { @MainActor in self?.seek(to: t) }
+            return .success
+        }
+        // The Apple TV remote, Lock Screen and Control Center: next and previous song in the
+        // folder, or 15-second skips when there is no folder; repeat turns loop on and off.
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.step(1) }
+            return .success
+        }
+        c.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.step(-1) }
+            return .success
+        }
+        c.skipForwardCommand.preferredIntervals = [15]
+        c.skipBackwardCommand.preferredIntervals = [15]
+        c.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in if let self { self.seek(to: min(self.current + 15, self.duration)) } }
+            return .success
+        }
+        c.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in if let self { self.seek(to: max(self.current - 15, 0)) } }
+            return .success
+        }
+        c.changeRepeatModeCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            let on = e.repeatType != .off
+            Task { @MainActor in self?.loop = on }
+            return .success
+        }
+    }
+
+    /// The next (1) or previous (-1) song in the folder; keeps playing if it was playing.
+    /// "Previous" more than 3 seconds into a song goes back to its start, as in Music.
+    func step(_ by: Int) {
+        if by < 0 && current > 3 { seek(to: 0); return }
+        guard folderTracks.count > 1 else { return }
+        let i = currentTrack.flatMap { folderTracks.firstIndex(of: $0) } ?? 0
+        let next = folderTracks[(i + by + folderTracks.count) % folderTracks.count]
+        openTrack(next, play: isPlaying)
+    }
+
+    /// What iOS shows as Feel's song: its name, length and where it is.
+    func updateNowPlaying() {
+        let title = NowPlayingArt.title(for: trackName)
+        if title != artTitle { makeArtwork(title) }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: "Feel",
+            MPMediaItemPropertyAlbumTitle: folderURL?.lastPathComponent ?? "Feel",
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: player.map { Self.seconds($0.currentTime()) } ?? current,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false,
+        ]
+        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
+        if let item = player?.currentItem, item.externalMetadata.isEmpty { item.externalMetadata = externalMetadata(title) }
+        if #available(iOS 26.0, *), let animatedArtwork { info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = animatedArtwork }
+        if let track = currentTrack, let i = folderTracks.firstIndex(of: track) {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = i
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = folderTracks.count
+        }
+        nowPlaying?.nowPlayingInfoCenter.nowPlayingInfo = info
+        if let c = nowPlaying?.remoteCommandCenter {
+            let folder = folderTracks.count > 1
+            c.nextTrackCommand.isEnabled = folder
+            c.previousTrackCommand.isEnabled = folder
+            c.skipForwardCommand.isEnabled = !folder
+            c.skipBackwardCommand.isEnabled = !folder
+            c.changeRepeatModeCommand.currentRepeatType = loop ? .one : .off
+        }
+    }
+
+    @ObservationIgnored private var artTitle = ""
+    @ObservationIgnored private var artPNG: Data?
+
+    /// The song's name, "Feel" and the record picture, carried with the stream itself: what an
+    /// Apple TV shows if it plays the song in its own player.
+    private func externalMetadata(_ title: String) -> [AVMetadataItem] {
+        func item(_ id: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol, _ type: String? = nil) -> AVMetadataItem {
+            let m = AVMutableMetadataItem()
+            m.identifier = id
+            m.value = value
+            m.extendedLanguageTag = "und"
+            if let type { m.dataType = type }
+            return m.copy() as! AVMetadataItem
+        }
+        var items = [item(.commonIdentifierTitle, title as NSString),
+                     item(.commonIdentifierArtist, "Feel" as NSString),
+                     item(.iTunesMetadataTrackSubTitle, "Feel" as NSString),
+                     item(.commonIdentifierAlbumName, (folderURL?.lastPathComponent ?? "Feel") as NSString)]
+        if let png = artPNG { items.append(item(.commonIdentifierArtwork, png as NSData, kCMMetadataBaseDataType_PNG as String)) }
+        return items
+    }
+    @ObservationIgnored private var artwork: MPMediaItemArtwork?
+    /// An MPMediaItemAnimatedArtwork (iOS 26 and later).
+    @ObservationIgnored private var animatedArtwork: Any?
+
+    /// Feel's record with the song's name, as a still and (where iOS takes it) as a turning video.
+    private func makeArtwork(_ title: String) {
+        artTitle = title
+        let still = NowPlayingArt.still(title: title, side: 1024)
+        artPNG = still.pngData()
+        player?.currentItem?.externalMetadata = externalMetadata(title)
+        artwork = MPMediaItemArtwork(boundsSize: still.size) { _ in still }
+        animatedArtwork = nil
+        if #available(iOS 26.0, *),
+           MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
+            animatedArtwork = MPMediaItemAnimatedArtwork(
+                artworkID: "feel-record-v1-\(title)",
+                previewImageRequestHandler: { _, done in done(still) },
+                videoAssetFileURLRequestHandler: { _, done in NowPlayingArt.video(title: title) { done($0) } })
+        }
+    }
+
+    /// Reads the current output; the system route picker changes it, this only reports it.
+    func updateRoute() {
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let out = outs.first
+        outputName = out?.portName ?? "iPhone"
+        switch out?.portType {
+        case .bluetoothA2DP?, .bluetoothHFP?, .bluetoothLE?, .headphones?: outputIcon = "headphones"
+        case .airPlay?:
+            // iOS names the output only "AirPlay": the device's own advert gives its name and model.
+            let dir = AirPlayDirectory.shared
+            dir.start()
+            let airplay = outs.filter { $0.portType == .airPlay }
+            let found = airplay.map { dir.device(portName: $0.portName, uid: $0.uid) }
+            let names = zip(airplay, found).map { $1?.name ?? $0.portName }
+            outputName = names.count > 1 ? names.joined(separator: " + ") : (names.first ?? "AirPlay")
+            let symbols = zip(airplay, found).map { AirPlayDirectory.symbol(model: $1?.model ?? "", name: $1?.name ?? $0.portName) }
+            let kinds = Set(symbols)
+            if symbols.count > 1 && kinds == ["homepod.fill"] { outputIcon = "homepod.2.fill" }
+            else if symbols.count > 1 && kinds == ["homepod.mini.fill"] { outputIcon = "homepod.mini.2.fill" }
+            else if symbols.count > 1 && kinds == ["homepod.fill", "homepod.mini.fill"] { outputIcon = "homepod.and.homepodmini.fill" }
+            else { outputIcon = symbols.first ?? "airplayaudio" }
+        case .builtInSpeaker?, .builtInReceiver?, nil: outputIcon = "iphone"
+        default: outputIcon = "hifispeaker.fill"
+        }
+    }
+
+
+    // MARK: Loading
+
+    /// The song and note copied into the app, so it opens ready to play.
+    func loadBundled() {
+        let notes = Bundle.main.urls(forResourcesWithExtension: "md", subdirectory: nil) ?? []
+        // Until a song's own note is open, the back of the card explains how to use Feel.
+        guide = Guide.howTo
+        let songNotes = notes
+        if let mp3 = Bundle.main.urls(forResourcesWithExtension: "mp3", subdirectory: nil)?.first {
+            loadAudio(url: mp3)
+            lyrics = Self.note(for: mp3, in: songNotes).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        }
+    }
+
+    /// The .md with the same name as the song; the first .md when none has that name.
+    nonisolated static func note(for track: URL, in notes: [URL]) -> URL? {
+        let name = track.deletingPathExtension().lastPathComponent.lowercased()
+        return notes.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name } ?? notes.first
+    }
+
+    // MARK: Music Vault (a folder picked once, remembered with a bookmark)
+
+    private static let vaultKey = "musicVaultBookmark"
+
+    /// Picked from the Files picker: remembered, listed, and its first song opened.
+    func openFolder(_ url: URL) {
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? url.bookmarkData() { UserDefaults.standard.set(data, forKey: Self.vaultKey) }
+        folderURL = url
+        refreshVault()
+        if let first = folderTracks.first { openTrack(first) }
+        hasLoaded = true
+        loadCount += 1
+    }
+
+    /// Reopens the remembered folder at launch, so its songs are listed without picking again.
+    func restoreVault() {
+        guard let data = UserDefaults.standard.data(forKey: Self.vaultKey) else { return }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
+        else { return }
+        if stale {
+            let ok = url.startAccessingSecurityScopedResource()
+            if let fresh = try? url.bookmarkData() { UserDefaults.standard.set(fresh, forKey: Self.vaultKey) }
+            if ok { url.stopAccessingSecurityScopedResource() }
+        }
+        folderURL = url
+        refreshVault()
+    }
+
+    /// Lists the folder's .mp3 files (and its notes). iCloud files that are not downloaded yet
+    /// show up as ".name.icloud" placeholders; they are listed under their real name.
+    func refreshVault() {
+        guard let url = folderURL else { return }
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        let items = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        let files: [URL] = items.map { item in
+            let name = item.lastPathComponent
+            guard name.hasPrefix("."), name.hasSuffix(".icloud") else { return item }
+            return item.deletingLastPathComponent().appendingPathComponent(String(name.dropFirst().dropLast(7)))
+        }
+        folderNotes = files
+            .filter { ["md", "markdown"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        folderTracks = files
+            .filter { $0.pathExtension.lowercased() == "mp3" }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    /// Plays one song from the folder and puts the .md with the same name on the back of the
+    /// card. Reading goes through a file coordinator, which downloads iCloud files first.
+    func openTrack(_ track: URL, play: Bool = false) {
+        let folder = folderURL
+        let notes = folderNotes
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let ok = folder?.startAccessingSecurityScopedResource() ?? false
+            defer { if ok { folder?.stopAccessingSecurityScopedResource() } }
+            let audio = PlayerModel.coordinatedRead(track)
+            let text = PlayerModel.note(for: track, in: notes)
+                .flatMap { PlayerModel.coordinatedRead($0) }
+                .flatMap { String(data: $0, encoding: .utf8) }
+            await MainActor.run {
+                guard let self else { return }
+                self.currentTrack = track
+                if let audio { self.loadAudio(data: audio, url: track) }
+                if audio != nil && play { self.togglePlay() }
+                self.lyrics = text ?? ""
+                self.revealedWords = 0
+                self.showGuide = false
+            }
+        }
+    }
+
+    nonisolated static func coordinatedRead(_ url: URL) -> Data? {
+        var out: Data?
+        var err: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &err) { u in
+            out = try? Data(contentsOf: u)
+        }
+        return out
+    }
+
+    func openAudio(_ url: URL) {
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        currentTrack = url
+        loadAudio(url: url)
+        // The note beside it, when the file sits in the opened folder; otherwise none.
+        let name = url.deletingPathExtension().lastPathComponent.lowercased()
+        let note = folderNotes.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name }
+        let folderOK = folderURL?.startAccessingSecurityScopedResource() ?? false
+        lyrics = note.flatMap { Self.coordinatedRead($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        if folderOK { folderURL?.stopAccessingSecurityScopedResource() }
+        showGuide = false
+        hasLoaded = true
+        loadCount += 1
+    }
+
+    private func loadAudio(url: URL) {
+        guard let data = try? Data(contentsOf: url) else { return }
+        loadAudio(data: data, url: url)
+    }
+
+    private func loadAudio(data: Data, url: URL) {
+        let ext = url.pathExtension.isEmpty ? "mp3" : url.pathExtension
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("feel-play-\(UUID().uuidString).\(ext)")
+        guard (try? data.write(to: file)) != nil else { return }
+        player?.pause()
+        stopTimer()
+        if let old = playFile { try? FileManager.default.removeItem(at: old) }
+        playFile = file
+        let item = AVPlayerItem(url: file)
+        let p = player ?? AVPlayer()
+        p.replaceCurrentItem(with: item)
+        player = p
+        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reachedEnd() }
+        }
+        analyse(file: file)
+        trackName = url.lastPathComponent
+        duration = 0
+        current = 0
+        isPlaying = false
+        beatStart = 0
+        lit = [0, 0, 0]
+        hasPlayed = false
+        revealedWords = 0
+        let asset = item.asset
+        Task { [weak self] in
+            guard let d = try? await asset.load(.duration), let self, self.player?.currentItem === item else { return }
+            self.duration = Self.seconds(d)
+            self.updateLive()
+        }
+    }
+
+    /// The song ended: start again when looping, otherwise stop at its beginning (as before).
+    private func reachedEnd() {
+        guard let p = player else { return }
+        p.seek(to: .zero)
+        if loop {
+            p.play()
+        } else {
+            p.pause()
+            isPlaying = false
+            current = 0
+        }
+    }
+
+    nonisolated private static func seconds(_ t: CMTime) -> TimeInterval {
+        t.seconds.isFinite ? t.seconds : 0
+    }
+
+    /// Playing, or asked to play and waiting for the output (an AirPlay device) to be ready.
+    private var running: Bool { (player?.rate ?? 0) != 0 }
+
+    /// Builds the frequency map and the loudness map off the main thread from Feel's copy of the song.
+    private func analyse(file: URL) {
+        analysisID += 1
+        let id = analysisID
+        heatmap = []
+        envelope = []
+        Task.detached(priority: .utility) { [weak self] in
+            let loud = FrequencyMap.envelope(url: file, rate: PlayerModel.envelopeRate)
+            await MainActor.run {
+                guard let self, self.analysisID == id else { return }
+                self.envelope = loud
+            }
+            let grid = FrequencyMap.compute(url: file, columns: 120)
+            await MainActor.run {
+                guard let self, self.analysisID == id else { return }
+                self.heatmap = grid
+            }
+        }
+    }
+
+    /// How loud the song is right now (0…1), from the loudness map.
+    private func level(at t: TimeInterval) -> Float {
+        guard !envelope.isEmpty else { return 0 }
+        let i = Int(t * Self.envelopeRate)
+        return i >= 0 && i < envelope.count ? envelope[i] : 0
+    }
+
+    // MARK: Playback
+
+    func togglePlay() {
+        guard let p = player else { return }
+        if isPlaying {
+            p.pause()
+            isPlaying = false
+            if tapRemaining == nil { stopTimer() }
+            lit = [0, 0, 0]
+            // Sound already sent to an AirPlay device keeps playing for its buffer's length.
+            settle(start: Date(), wait: Self.outputWait())
+        } else {
+            isPlaying = true
+            hasPlayed = true
+            let start = Date()
+            if Self.outputWait() > 0.2 { begin(start: start, wait: max(Self.outputWait(), 2)) }
+            Task {
+                // Turning the audio on can take seconds while an AirPlay device connects:
+                // done off the main thread so the screen never freezes.
+                await Task.detached { try? AVAudioSession.sharedInstance().setActive(true) }.value
+                guard isPlaying, player === p else { return }
+                p.play()
+                if let np = nowPlaying { Task { _ = await np.becomeActiveIfPossible() } }
+                startTimer()
+                settle(start: start, wait: Date().timeIntervalSince(start) + Self.outputWait())
+            }
+        }
+    }
+
+    /// Keeps the Live Activity (Dynamic Island, Lock Screen) in step, also while Feel is in the background.
+    func updateLive() {
+        updateNowPlaying()
+        LiveFeel.show(.init(track: trackName, isPlaying: isPlaying, volume: Double(volume),
+                            hasFolder: !folderTracks.isEmpty, outputIcon: outputIcon, pressStart: press?.start,
+                            pressEnd: press.map { $0.start.addingTimeInterval($0.length) },
+                            loop: loop, duration: duration,
+                            elapsed: player.map { Self.seconds($0.currentTime()) } ?? current, asOf: Date()))
+    }
+
+    /// How long sound takes to reach the current output (about 2 s for AirPlay, near 0 for the speaker).
+    private static func outputWait() -> TimeInterval {
+        let s = AVAudioSession.sharedInstance()
+        let airPlay = s.currentRoute.outputs.contains { $0.portType == .airPlay }
+        return max(s.outputLatency, airPlay ? 2 : 0)
+    }
+
+    private func begin(start: Date, wait: TimeInterval) {
+        pressID += 1
+        press = Press(start: start, length: wait)
+    }
+
+    /// Shows the filling border until `wait` seconds after `start`, then clears it.
+    private func settle(start: Date, wait: TimeInterval) {
+        let left = wait - Date().timeIntervalSince(start)
+        guard left > 0.2 else { press = nil; return }
+        if press == nil || press?.start != start { begin(start: start, wait: wait) } else { press?.length = wait }
+        let id = pressID
+        Task {
+            try? await Task.sleep(for: .seconds(left))
+            if pressID == id { press = nil }
+        }
+    }
+
+    @ObservationIgnored private var seekLiveTask: Task<Void, Never>?
+
+    func seek(to t: TimeInterval) {
+        // The widget's time follows once the line stops moving (not on every step of a drag).
+        seekLiveTask?.cancel()
+        seekLiveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { updateLive() }
+        }
+        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        current = t
+        updateNowPlaying()
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        let playing = running
+        if let p = player { current = Self.seconds(p.currentTime()) }
+        // Stopped at the song's end (also after a seek to the very end, which AVPlayer does not
+        // report as an end): loop or stop as at the end.
+        if !playing && isPlaying {
+            if duration > 0 && current >= duration - 0.25 { reachedEnd() } else { isPlaying = false }
+            if isPlaying { return }
+        }
+        if !playing && tapRemaining == nil {
+            stopTimer()
+            lit = [0, 0, 0]
+            return
+        }
+        if playing && tapRemaining == nil {
+            if period > 0 {
+                if now >= nextBeat {
+                    beat(now)
+                    nextBeat += period
+                    if nextBeat < now { nextBeat = now + period }
+                }
+            } else {
+                let level = level(at: current)
+                let isBeat = level > avg + dev * 1.4 && level > 0.12 && now - lastBeat > 0.28
+                avg = avg * 0.95 + level * 0.05
+                dev = dev * 0.95 + abs(level - avg) * 0.05
+                if isBeat { beat(now) }
+            }
+        }
+        // If no beat is heard for a while, keep the words coming at an easy pace.
+        if playing && now - lastWordAt > 0.8 {
+            revealedWords += 1
+            lastWordAt = now
+        }
+        updateLights(now)
+    }
+
+    /// Starts one light loop. Its length follows the beat: the tapped period, or the
+    /// smoothed gap between detected beats.
+    private func beat(_ now: TimeInterval) {
+        if running {
+            revealedWords += 1
+            lastWordAt = now
+        }
+        if period > 0 {
+            beatLen = period
+        } else if lastBeat > 0 {
+            let gap = now - lastBeat
+            if gap > 0.25 && gap < 1.5 { beatLen = beatLen * 0.6 + gap * 0.4 }
+        }
+        lastBeat = now
+        beatStart = now
+        updateLights(now)
+    }
+
+    private func updateLights(_ now: TimeInterval) {
+        let ph = beatStart > 0 ? (now - beatStart) / beatLen : 1
+        let next: [Int] = ph >= 1 ? [0, 0, 0] : [
+            ph < 0.5 ? 6 : 0,
+            ph < 0.5 ? 3 : 6,
+            ph < 1.0 / 3 ? 2 : (ph < 2.0 / 3 ? 4 : 6),
+        ]
+        if next != lit { lit = next }
+    }
+
+    // MARK: Tap tempo
+
+    /// Tap along for `tapSeconds`; the taps then set the beat of the lights.
+    func tap() {
+        let now = CACurrentMediaTime()
+        if tapRemaining == nil {
+            taps = []
+            tapEnd = now + Double(tapSeconds)
+            tapRemaining = tapSeconds
+            tapTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tapTick() }
+            }
+        }
+        taps.append(now)
+        beat(now)
+        if timer == nil { startTimer() }
+    }
+
+    /// Forgets the tapped beat (and any tapping in progress): the lights follow the music again,
+    /// and the tap time goes back to 10 seconds.
+    func resetBeat() {
+        tapTimer?.invalidate()
+        tapTimer = nil
+        tapRemaining = nil
+        taps = []
+        period = 0
+        nextBeat = 0
+        lastBeat = 0
+        beatStart = 0
+        beatLen = 0.5
+        avg = 0
+        dev = 0
+        tapSeconds = 10
+        lit = [0, 0, 0]
+        if !running { stopTimer() }
+    }
+
+    private func tapTick() {
+        let left = Int(ceil(tapEnd - CACurrentMediaTime()))
+        if left <= 0 { endTaps() } else { tapRemaining = left }
+    }
+
+    private func endTaps() {
+        tapTimer?.invalidate()
+        tapTimer = nil
+        tapRemaining = nil
+        if taps.count > 2 {
+            let gaps = zip(taps.dropFirst(), taps).map { $0 - $1 }.sorted()
+            period = gaps[gaps.count / 2]
+            nextBeat = taps[taps.count - 1] + period
+            let now = CACurrentMediaTime()
+            while nextBeat < now { nextBeat += period }
+        } else {
+            period = 0
+        }
+        taps = []
+    }
+}

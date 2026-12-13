@@ -1,0 +1,1543 @@
+import AVKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: Colours (black, white and greys only)
+
+private func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+    func c(_ v: UInt32) -> UIColor {
+        UIColor(red: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
+                blue: CGFloat(v & 0xff) / 255, alpha: 1)
+    }
+    return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? c(dark) : c(light) })
+}
+
+private enum Palette {
+    static let bg = dyn(0xf2f2f2, 0x0d0d0d)
+    static let card = dyn(0xffffff, 0x181818)
+    static let line = dyn(0xd4d4d4, 0x333333)
+    static let ink = dyn(0x111111, 0xf2f2f2)
+    static let soft = dyn(0x555555, 0xa6a6a6)
+    static let onInk = dyn(0xffffff, 0x111111)
+    static let pan = Color(white: 0.043)
+    static let panInk = Color(white: 0.95)
+    static let panDim = Color(white: 0.55)
+    static let panLine = Color(white: 0.23)
+    static let ledOff = Color(white: 0.16)
+    /// Fill and border of the bottom card's buttons that are not the last one tapped.
+    static let btnOff = Color(white: 0.18)
+}
+
+extension EnvironmentValues {
+    /// The corner radius of this iPhone's screen, read at launch. Cards and buttons are drawn
+    /// concentric with it: each shape's radius is the screen's minus its distance from the edge.
+    @Entry var screenCorner: CGFloat = 47
+    /// False for an instant each time Feel comes on screen; the parts then fly into place.
+    @Entry var feelArrived: Bool = true
+}
+
+/// Each part comes in the way Home Screen icons do when Notification Center is closed: from
+/// larger, pushed out from the screen's centre, blurred and transparent, settling into place.
+private struct Arrive: ViewModifier {
+    @Environment(\.feelArrived) private var arrived
+    func body(content: Content) -> some View {
+        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.bounds
+            ?? CGRect(x: 0, y: 0, width: 400, height: 900)
+        let arrived = arrived
+        // A visual effect reads the part's place without writing state, so the movement can
+        // never feed back into the measurement. (Keeping the place in @State did: on the
+        // iPhone 16 it looped forever on the first frame, a black screen, then iOS killed Feel.)
+        content
+            .visualEffect { c, proxy in
+                let f = proxy.frame(in: .global)
+                let out = CGSize(width: (f.midX - screen.midX) * 0.3, height: (f.midY - screen.midY) * 0.3)
+                return c.scaleEffect(arrived ? 1 : 1.22).offset(arrived ? .zero : out)
+            }
+            .opacity(arrived ? 1 : 0)
+            .blur(radius: arrived ? 0 : 10)
+    }
+}
+
+extension View {
+    fileprivate func arrive() -> some View { modifier(Arrive()) }
+}
+
+/// A rounded rectangle concentric with the screen's corners, `inset` points in from its edge.
+/// Shorter shapes clamp to a capsule.
+func screenRounded(_ screen: CGFloat, inset: CGFloat) -> RoundedRectangle {
+    RoundedRectangle(cornerRadius: max(screen - inset, 6), style: .continuous)
+}
+
+/// How far the cards (14 pt from the screen's sides), their panels (10 pt further in) and the
+/// panels' buttons sit from the screen's edge.
+enum Inset {
+    static let card: CGFloat = 14
+    static let panel: CGFloat = 24
+    static let button: CGFloat = 31
+}
+
+/// A sideways swipe: mostly horizontal and long enough to mean it.
+private func isSwipe(_ t: CGSize) -> Bool { abs(t.width) > 60 && abs(t.width) > abs(t.height) * 1.5 }
+
+private func fmt(_ t: TimeInterval) -> String {
+    guard t.isFinite, t >= 0 else { return "0:00" }
+    return "\(Int(t) / 60):" + String(format: "%02d", Int(t) % 60)
+}
+
+// MARK: Screen
+
+struct ContentView: View {
+    @State private var model = PlayerModel.shared
+    @State private var flipped = false
+    /// Which light row opened the full-screen holes (nil = closed).
+    @State private var lightsRow: Int?
+    /// Where the Volume card's three light rows sit on screen; the hole grid is laid out from it.
+    @State private var lightsFrame: CGRect = .zero
+    /// How far the hole screen is zoomed out (1 = holes at their real size).
+    @State private var holeZoom: CGFloat = 1
+    /// Where the Volume card's line sits on screen; the hole screen puts a red seek line there.
+    @State private var volumeFrame: CGRect = .zero
+    /// The searchable list of the open folder's songs ("Pick an MP3 file").
+    @State private var searchingSongs = false
+    @State private var browseAfterSearch = false
+    /// Goes up when the Live Activity's Bluetooth button opens the app: shows the device list.
+    @State private var routeRequest = 0
+    /// Where the "Playing on" button (or the Bluetooth button) is; the AirPlay light starts there.
+    @State private var routeFrame: CGRect = .zero
+    @Environment(\.scenePhase) private var scenePhase
+    /// The parts fly in once per launch, after the intro.
+    @State private var arrived = false
+    @State private var launched = false
+
+    var body: some View {
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            ZStack {
+                FrontFace(model: model, flip: { flipped.toggle() }, pick: { folder in
+                    if !folder && !model.folderTracks.isEmpty {
+                        model.refreshVault()
+                        FilePicker.whenFree { searchingSongs = true }
+                        return
+                    }
+                    openPicker(folder)
+                }, openLights: { row in withAnimation(.easeInOut(duration: 0.35)) { lightsRow = row } },
+                   onLightsFrame: { lightsFrame = $0 }, onVolumeFrame: { volumeFrame = $0 },
+                   routeRequest: routeRequest, onRouteFrame: { routeFrame = $0 })
+                .modifier(FlipFace(angle: flipped ? 180 : 0))
+                .allowsHitTesting(!flipped)
+
+                BackFace(text: model.backText, lit: model.litWords, flip: { flipped.toggle() })
+                    .modifier(FlipFace(angle: flipped ? 0 : -180))
+                    .allowsHitTesting(flipped)
+            }
+            .animation(.spring(duration: 0.6), value: flipped)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+
+            if let row = lightsRow {
+                ZStack {
+                    ZStack {
+                        // What shows through the holes is heavily blurred: only the blinking reads.
+                        Rectangle().fill(.thinMaterial).environment(\.colorScheme, .dark)
+                        LightsScreen(count: model.lit[row], anchor: lightsFrame, zoom: holeZoom)
+                    }
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    // Pinch in to zoom out (more, smaller holes, endlessly); pinch out to zoom back in.
+                    .gesture(Pinch { s in holeZoom = min(max(holeZoom / s, 1 / LightsScreen.R), 1e6) })
+                    // Only a tap where the Volume card's lights are closes it; elsewhere does nothing.
+                    .onTapGesture(coordinateSpace: .global) { location in
+                        if lightsFrame.insetBy(dx: -6, dy: -6).contains(location) {
+                            withAnimation(.easeInOut(duration: 0.35)) { lightsRow = nil }
+                        }
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel("Lights screen")
+                    .accessibilityHint("Tap the lights to close")
+                    .accessibilityAction { withAnimation(.easeInOut(duration: 0.35)) { lightsRow = nil } }
+                    .accessibilityAddTraits(.isButton)
+
+                    // The Volume card's line, sharp and red on top of the holes: it moves the song.
+                    if volumeFrame != .zero {
+                        Color.clear
+                            .ignoresSafeArea()
+                            .overlay(alignment: .topLeading) {
+                                HoleSeek(model: model)
+                                    .frame(width: volumeFrame.width, height: volumeFrame.height)
+                                    .offset(x: volumeFrame.minX, y: volumeFrame.minY)
+                            }
+                    }
+                }
+                .onAppear { holeZoom = 1 }
+                .transition(.opacity)
+                .zIndex(2)
+            }
+
+            // Sound moved to an AirPlay device: a light flies from "Playing on" to the island,
+            // flashes there and settles into the island.
+            AirPlayLight(model: model, from: routeFrame)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .zIndex(3)
+        }
+        // Feel's Live Activity: started while the app is open, so going to the Home Screen
+        // closes the app into the Dynamic Island (and puts it on the Lock Screen and in
+        // Notification Center), with Play/Pause there.
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active {
+                LiveFeel.appOpened()
+                model.updateLive()
+                // Only the first time after Feel was quit (a fresh launch); coming back from the
+                // Home Screen shows Feel as it was left.
+                if !launched { arrive(after: 2.05) }
+                launched = true
+            }
+        }
+        .environment(\.feelArrived, arrived)
+        // The Live Activity's icon buttons (the app's last card).
+        .onOpenURL { url in
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                switch url.host {
+                case "folder":
+                    if model.folderTracks.isEmpty {
+                        openPicker(true)
+                    } else {
+                        model.refreshVault()
+                        FilePicker.whenFree { searchingSongs = true }
+                    }
+                case "mp3":
+                    if model.folderTracks.isEmpty {
+                        openPicker(false)
+                    } else {
+                        model.refreshVault()
+                        FilePicker.whenFree { searchingSongs = true }
+                    }
+                case "bluetooth":
+                    flipped = false
+                    routeRequest += 1
+                default: break
+                }
+            }
+        }
+        .sheet(isPresented: $searchingSongs, onDismiss: {
+            if browseAfterSearch {
+                browseAfterSearch = false
+                openPicker(false)
+            }
+        }) {
+            SongSearch(tracks: model.folderTracks, current: model.currentTrack,
+                       choose: { model.openTrack($0, play: true) }, browse: { browseAfterSearch = true })
+        }
+        // The hidden system volume control the Volume line moves (see SystemVolume).
+        .background(VolumeHost().frame(width: 1, height: 1))
+    }
+}
+
+extension ContentView {
+    /// Hides the parts at once, then springs them into place.
+    /// Files, opening in the music folder: a folder becomes the music folder; an MP3 starts playing.
+    private func openPicker(_ folder: Bool) {
+        FilePicker.present(folder: folder, start: model.folderURL) { url in
+            if folder {
+                model.openFolder(url)
+            } else {
+                model.openAudio(url)
+                if !model.isPlaying { model.togglePlay() }
+            }
+        }
+    }
+
+    fileprivate func arrive(after delay: Double) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { arrived = false }
+        Task {
+            try? await Task.sleep(for: .seconds(max(delay, 0.03)))
+            withAnimation(.spring(duration: 0.65, bounce: 0.14)) { arrived = true }
+        }
+    }
+}
+
+/// Turns a face on the Y axis and hides it once it faces away.
+private struct FlipFace: ViewModifier, Animatable {
+    var angle: Double
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+    func body(content: Content) -> some View {
+        content
+            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+            .opacity(abs(angle) < 90 ? 1 : 0)
+    }
+}
+
+private struct Card<Content: View>: View {
+    @Environment(\.screenCorner) private var screen
+    @ViewBuilder var content: Content
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.card, in: screenRounded(screen, inset: Inset.card))
+            .overlay(screenRounded(screen, inset: Inset.card).stroke(Palette.line))
+    }
+}
+
+/// A black, rounded panel. Taps on it never flip the card.
+private struct Panel<Content: View>: View {
+    @Environment(\.screenCorner) private var screen
+    var padding: CGFloat = 12
+    var onTap: () -> Void = {}
+    @ViewBuilder var content: Content
+    var body: some View {
+        content
+            .padding(.horizontal, padding)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+    }
+}
+
+// MARK: Front: see the music
+
+private struct FrontFace: View {
+    @Bindable var model: PlayerModel
+    var flip: () -> Void
+    var pick: (Bool) -> Void
+    var openLights: (Int) -> Void
+    var onLightsFrame: (CGRect) -> Void
+    var onVolumeFrame: (CGRect) -> Void
+    var routeRequest = 0
+    var onRouteFrame: (CGRect) -> Void = { _ in }
+    @State private var autoOpenRoutes = false
+    @State private var showSecs = false
+    @State private var folderExpanded = false
+    /// Taps inside the last card; each one restarts its 5-second close.
+    @State private var cardTouches = 0
+    @State private var showRoutes = false
+    /// The card was opened with the gear: the gear stays as a small back button in its corner.
+    @State private var openedByGear = false
+    @Environment(\.screenCorner) private var screen
+    /// The bottom card's buttons are all dark except the one tapped last, which is white.
+    /// Every launch starts on the folder / "Open file" button.
+    private enum BottomButton { case folder, mp3, bluetooth }
+    @State private var lastTapped: BottomButton = .folder
+    /// After the song list has been used once, the folder button opens the picker directly.
+    @State private var usedFileList = false
+    /// Display card opened 33% taller with the frequency grid; the bottom card is closed meanwhile.
+    @State private var showFreq = false
+    @State private var displayBase: CGFloat = 0
+    /// When a slider was last touched: a tap that lands on a slider must not also count as a
+    /// tap on its card (which would open the frequency grid or reset the layout).
+    @State private var sliderTouchedAt = Date.distantPast
+    private var sliderJustTouched: Bool { Date().timeIntervalSince(sliderTouchedAt) < 0.6 }
+
+    var body: some View {
+        Card {
+            VStack(spacing: 8) {
+                Text("Feel")
+                    .font(.system(size: 24, weight: .bold))
+                    .italic()
+                    .foregroundStyle(Palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { AppSettingsButton() }
+                    .arrive()
+                Disk(name: model.trackName, angle: model.current / 3.5 * 360)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .arrive()
+                display.arrive()
+                lightsAndVolume.arrive()
+                folder.arrive()
+            }
+            .padding(10)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { if showFreq { resetLayout() } else { flip() } }
+        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
+            if isSwipe(v.translation) && !sliderJustTouched { flip() }
+        })
+        .accessibilityAction(named: "Show lyrics", flip)
+    }
+
+    /// Every card and the disk back to the sizes they had when the app first started.
+    private func resetLayout() {
+        withAnimation(.spring(duration: 0.45)) {
+            showFreq = false
+            showRoutes = false
+            folderExpanded = false
+        }
+    }
+
+    private var display: some View {
+        Panel {
+            VStack(spacing: 2) {
+                HStack(spacing: 10) {
+                    Button(action: model.togglePlay) {
+                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 36, height: 36)
+                            .background(Palette.panInk, in: Circle())
+                            .overlay { PressRing(press: model.press) }
+                            .animation(.easeOut(duration: 0.25), value: model.press)
+                    }
+                    .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+                    .accessibilityValue(model.press == nil ? "" : "Waiting for the speaker")
+                    Text(fmt(model.current))
+                        .font(.system(size: 24, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.panInk)
+                    Spacer()
+                    Button { model.loop.toggle() } label: {
+                        // The loop symbol keeps turning until looping is on.
+                        HStack(spacing: 5) {
+                            Text("loop")
+                                .font(.system(size: 15, weight: .semibold))
+                            Image(systemName: "repeat")
+                                .font(.system(size: 13, weight: .bold))
+                                .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: !model.loop)
+                        }
+                        .foregroundStyle(model.loop ? Palette.panInk : Palette.panDim)
+                        .shadow(color: model.loop ? .white.opacity(0.5) : .clear, radius: 5)
+                        .frame(minWidth: 44, minHeight: 36)
+                    }
+                    .accessibilityAddTraits(model.loop ? .isSelected : [])
+                }
+                FeelSlider(value: Binding(get: { model.current }, set: { model.seek(to: $0) }),
+                           range: 0...max(model.duration, 0.1), label: "Seek", step: 5,
+                           valueText: fmt(model.current), onTouch: { sliderTouchedAt = Date() })
+                HStack {
+                    Text("0:00")
+                    Spacer()
+                    Text(fmt(model.duration))
+                }
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(Palette.panDim)
+                if showFreq {
+                    FrequencyGrid(grid: model.heatmap,
+                                  progress: model.duration > 0 ? model.current / model.duration : 0,
+                                  lit: model.lit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.top, 6)
+                        // Clear of the card's rounded bottom corners.
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
+                }
+            }
+            // Opening and closing the grid only reacts to the card's empty space: the seek line
+            // and buttons sit on top of this and take their own taps.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .padding(-12)
+                    .onTapGesture {
+                        guard !sliderJustTouched else { return }
+                        withAnimation(.spring(duration: 0.45)) { showFreq.toggle() }
+                    }
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { h in
+                if !showFreq { displayBase = h }
+            }
+            // The whole card (content + 16 pt padding) becomes 33% taller, plus the space kept
+            // under the grid so it clears the card's rounded bottom corners.
+            .frame(height: showFreq && displayBase > 0 ? (displayBase + 16) * 1.33 - 16 + 12 : nil, alignment: .top)
+        }
+        .accessibilityAction(named: showFreq ? "Hide frequency map" : "Show frequency map") {
+            withAnimation(.spring(duration: 0.45)) { showFreq.toggle() }
+        }
+    }
+
+    private var lightsAndVolume: some View {
+        Panel(onTap: { if showFreq && !sliderJustTouched { resetLayout() } }) {
+            VStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    VStack(spacing: 4) {
+                    // "Tempo" is centred above its three buttons. The tempo button matches the
+                    // reset button and grows to 42 pt while you tap along.
+                    Text("Tempo")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.panDim)
+                        .accessibilityHidden(true)
+                    HStack(alignment: .center, spacing: 6) {
+                        let tapping = model.tapRemaining != nil
+                        Group {
+                            Button(action: model.tap) {
+                                Image(systemName: "hand.tap.fill")
+                                    .font(.system(size: tapping ? 16 : 13))
+                                    .foregroundStyle(tapping ? .black : Palette.panInk)
+                                    .frame(width: tapping ? 42 : 32, height: tapping ? 42 : 32)
+                                    .background(tapping ? Palette.panInk : .clear, in: Circle())
+                                    .overlay(Circle().stroke(Color(white: 0.29)))
+                            }
+                            .animation(.spring(duration: 0.3), value: tapping)
+                            .accessibilityLabel("Tempo: tap along to set the beat")
+                        }
+                        Button { showSecs = true } label: {
+                            Text("\(model.tapRemaining ?? model.tapSeconds)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Palette.panInk)
+                                .frame(minWidth: 40, minHeight: 32)
+                                .overlay(screenRounded(screen, inset: Inset.button).stroke(Color(white: 0.29)))
+                        }
+                        .accessibilityLabel("Tap time, \(model.tapSeconds) seconds")
+                        .popover(isPresented: $showSecs, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                            SecondsPicker(selected: $model.tapSeconds) { showSecs = false }
+                                .presentationCompactAdaptation(.popover)
+                        }
+                        Button(action: model.resetBeat) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Palette.panInk)
+                                .frame(width: 32, height: 32)
+                                .overlay(Circle().stroke(Color(white: 0.29)))
+                        }
+                        .accessibilityLabel("Reset the beat")
+                    }
+                    }
+                    Lights(lit: model.lit, onTapRow: openLights, onFrame: onLightsFrame)
+                }
+                Rectangle().fill(Palette.panLine).frame(height: 1)
+                HStack(spacing: 10) {
+                    Text("Volume")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.panDim)
+                    FeelSlider(value: Binding(get: { Double(model.volume) }, set: { model.volume = Float($0) }),
+                               range: 0...1, label: "Volume", step: 0.1,
+                               valueText: "\(Int(model.volume * 100)) percent", onTouch: { sliderTouchedAt = Date() })
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onVolumeFrame($0) }
+                }
+            }
+        }
+    }
+
+    /// Opens at 3x (46 → 138 pt) with labels; shrinks once a folder or file is chosen.
+    /// Tapping the card's empty space grows or shrinks it. The Bluetooth button (last column)
+    /// slides a device panel into the card's right half and pushes the buttons into the left half.
+    private var folder: some View {
+        HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: showRoutes ? 6 : 18) {
+                folderItem
+                pickItem(icon: "music.note", filled: lastTapped == .mp3, label: "Pick an MP3 file") {
+                    lastTapped = .mp3
+                    pick(false)
+                }
+                bluetoothItem
+            }
+            .frame(maxWidth: .infinity)
+            if showRoutes {
+                RoutePanel(name: model.outputName, icon: model.outputIcon, expanded: folderExpanded,
+                           autoOpen: $autoOpenRoutes)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onRouteFrame($0) }
+                    .frame(maxWidth: .infinity)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            if !folderExpanded || openedByGear {
+                // The gear opens the card and turns into a small back button in the column's
+                // top-right corner; that button always closes the card again. A card opened any
+                // other way (at launch, or by tapping it) shows neither.
+                Button {
+                    withAnimation(.spring(duration: 0.45)) {
+                        if folderExpanded {
+                            folderExpanded = false
+                        } else {
+                            folderExpanded = true
+                            openedByGear = true
+                        }
+                    }
+                } label: {
+                    Image(systemName: folderExpanded ? "chevron.backward" : "gearshape.fill")
+                        .font(.system(size: folderExpanded ? 11 : 16, weight: folderExpanded ? .bold : .regular))
+                        .foregroundStyle(Palette.panInk)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: folderExpanded ? 24 : 36, height: folderExpanded ? 24 : 32)
+                        .background(folderExpanded ? Palette.btnOff : .clear, in: Circle())
+                        .frame(width: 36, height: folderExpanded ? 24 : 32, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(folderExpanded ? "Close" : "Settings")
+                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(height: folderExpanded ? 138 : 46)
+        .clipped()
+        .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
+        .contentShape(Rectangle())
+        .onChange(of: folderExpanded) { if !folderExpanded { openedByGear = false } }
+        .onChange(of: routeRequest) {
+            lastTapped = .bluetooth
+            withAnimation(.spring(duration: 0.45)) {
+                showFreq = false
+                folderExpanded = true
+                showRoutes = true
+            }
+            autoOpenRoutes = true
+        }
+        .onTapGesture {
+            if showFreq { resetLayout() } else { withAnimation(.spring(duration: 0.45)) { folderExpanded.toggle() } }
+        }
+        // Opened and then left alone for 5 seconds, the card closes back to its default state.
+        // Any tap inside it starts the 5 seconds again; nothing closes while a list or picker is up.
+        .simultaneousGesture(TapGesture().onEnded { cardTouches += 1 })
+        .task(id: "\(folderExpanded)-\(showRoutes)-\(cardTouches)") {
+            guard folderExpanded || showRoutes else { return }
+            repeat {
+                try? await Task.sleep(for: .seconds(5))
+                if Task.isCancelled { return }
+            } while model.routePickerOpen || FilePicker.somethingOnScreen
+            withAnimation(.spring(duration: 0.45)) {
+                folderExpanded = false
+                showRoutes = false
+            }
+        }
+        .onChange(of: model.loadCount) {
+            withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
+        }
+    }
+
+    private var itemWidth: CGFloat { showRoutes ? 44 : 58 }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: showRoutes ? 10 : 13, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(Palette.panDim)
+            // Never wider than its column (two lines at most), so opening or closing a panel
+            // can never make the row wider than the screen and shift the whole app sideways.
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .frame(width: showRoutes ? 52 : itemWidth + 26)
+            .fixedSize(horizontal: false, vertical: true)
+            .transition(.opacity)
+            .accessibilityHidden(true)
+    }
+
+    private func pickItem(icon: String, filled: Bool, label: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 8) {
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 15))
+                    .foregroundStyle(filled ? Color.black : Palette.panInk)
+                    .frame(width: itemWidth, height: 32)
+                    .background(filled ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+                    .overlay(screenRounded(screen, inset: Inset.button).stroke(filled ? Palette.panInk : Palette.btnOff))
+            }
+            .accessibilityLabel(label)
+            if folderExpanded { caption(label) }
+        }
+    }
+
+    /// "Open folder" until a folder is open; then "Open file", a list of that folder's songs.
+    @ViewBuilder private var folderItem: some View {
+        let pill = Image(systemName: model.folderTracks.isEmpty ? "folder.fill"
+                         : (usedFileList ? "folder.badge.plus" : "doc.fill"))
+            .font(.system(size: 15))
+            .foregroundStyle(lastTapped == .folder ? Color.black : Palette.panInk)
+            .frame(width: itemWidth, height: 32)
+            .background(lastTapped == .folder ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+            .overlay(screenRounded(screen, inset: Inset.button).stroke(lastTapped == .folder ? Palette.panInk : Palette.btnOff))
+        VStack(spacing: 8) {
+            if model.folderTracks.isEmpty {
+                Button { lastTapped = .folder; pick(true) } label: { pill }
+                    .accessibilityLabel("Open folder")
+                if folderExpanded { caption("Open folder") }
+            } else if usedFileList {
+                Button { lastTapped = .folder; pick(true) } label: { pill }
+                    .accessibilityLabel("Pick another folder")
+                if folderExpanded { caption("Pick another folder") }
+            } else {
+                Menu {
+                    Button("Open another folder", systemImage: "folder.badge.plus") {
+                        usedFileList = true
+                        // The file picker is asked for only after the menu has closed: asked while
+                        // it is still closing, iOS drops the request and a second tap was needed.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(450))
+                            pick(true)
+                        }
+                    }
+                    Divider()
+                    ForEach(model.folderTracks, id: \.self) { track in
+                        Button { usedFileList = true; model.openTrack(track, play: true) } label: {
+                            if track == model.currentTrack {
+                                Label(track.lastPathComponent, systemImage: "checkmark")
+                            } else {
+                                Text(track.lastPathComponent)
+                            }
+                        }
+                    }
+                } label: { pill }
+                .menuOrder(.fixed)
+                .simultaneousGesture(TapGesture().onEnded {
+                    lastTapped = .folder
+                    model.refreshVault()
+                })
+                .accessibilityLabel("Open file")
+                if folderExpanded { caption("Open file") }
+            }
+        }
+    }
+
+    private var bluetoothItem: some View {
+        VStack(spacing: 8) {
+            Button {
+                lastTapped = .bluetooth
+                withAnimation(.spring(duration: 0.45)) { showRoutes.toggle() }
+            } label: {
+                let on = lastTapped == .bluetooth
+                BluetoothGlyph()
+                    .stroke(on ? Color.black : Palette.panInk,
+                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    .frame(width: 9, height: 16)
+                    .frame(width: itemWidth, height: 32)
+                    .background(on ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+                    .overlay(screenRounded(screen, inset: Inset.button).stroke(on ? Palette.panInk : Palette.btnOff))
+            }
+            .accessibilityLabel("Choose Bluetooth device")
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { if !showRoutes { onRouteFrame($0) } }
+            .accessibilityAddTraits(showRoutes ? .isSelected : [])
+            if folderExpanded { caption("Bluetooth") }
+        }
+    }
+}
+
+/// The right-half panel: the device playing now. Tapping it opens the system list of
+/// Bluetooth and AirPlay devices, which is the only way iOS lets an app change the output.
+private struct RoutePanel: View {
+    var name: String
+    var icon: String
+    var expanded: Bool
+    /// Opens the system device list by itself once (from the Live Activity's Bluetooth button).
+    @Binding var autoOpen: Bool
+    @State private var trigger = RouteTrigger()
+    @Environment(\.screenCorner) private var screen
+    var body: some View {
+        VStack(spacing: 8) {
+            Button { trigger.show() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: icon).font(.system(size: 13))
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .frame(maxWidth: .infinity)
+                .background(Palette.panInk, in: screenRounded(screen, inset: Inset.button))
+            }
+            .background(RoutePicker(trigger: trigger).frame(width: 1, height: 1).opacity(0.02))
+            .accessibilityLabel("Playing on \(name). Choose device")
+            .task(id: autoOpen) {
+                guard autoOpen else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                trigger.show()
+                autoOpen = false
+            }
+            if expanded {
+                // Same size, weight, colour and line as the "Bluetooth" caption beside it.
+                Text("Playing on")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Palette.panDim)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// Holds the hidden system route picker so a normal SwiftUI button can open it.
+private final class RouteTrigger {
+    weak var picker: AVRoutePickerView?
+    func show() {
+        guard let picker, let button = Self.firstButton(in: picker) else { return }
+        button.sendActions(for: .touchUpInside)
+    }
+    private static func firstButton(in view: UIView) -> UIButton? {
+        for sub in view.subviews {
+            if let b = sub as? UIButton { return b }
+            if let b = firstButton(in: sub) { return b }
+        }
+        return nil
+    }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    let trigger: RouteTrigger
+    func makeCoordinator() -> Watcher { Watcher() }
+    /// Tells the player when the device list opens and closes.
+    final class Watcher: NSObject, AVRoutePickerViewDelegate {
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            MainActor.assumeIsolated { PlayerModel.shared.routePickerOpened() }
+        }
+        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            MainActor.assumeIsolated { PlayerModel.shared.routePickerClosed() }
+        }
+    }
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.delegate = context.coordinator
+        v.prioritizesVideoDevices = false
+        trigger.picker = v
+        return v
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) { trigger.picker = uiView }
+}
+
+/// A white edge that fills around the Play/Pause button while a press is still reaching the
+/// speaker (AirPlay to an Apple TV takes a couple of seconds), and disappears once it has.
+private struct PressRing: View {
+    var press: PlayerModel.Press?
+    var body: some View {
+        if let press {
+            TimelineView(.animation) { tl in
+                let f = min(max(tl.date.timeIntervalSince(press.start) / max(press.length, 0.1), 0), 1)
+                ZStack {
+                    Circle().stroke(Color(white: 0.25), lineWidth: 2.5)
+                    Circle()
+                        .trim(from: 0, to: f)
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .padding(-4.5)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+}
+
+/// "Pick an MP3 file" while a folder is open: that folder's songs, searchable by name.
+/// "Files" opens the system picker for a song anywhere else.
+private struct SongSearch: View {
+    var tracks: [URL]
+    var current: URL?
+    var choose: (URL) -> Void
+    var browse: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var shown: [URL] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? tracks : tracks.filter { $0.lastPathComponent.localizedStandardContains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(shown, id: \.self) { track in
+                Button {
+                    choose(track)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(track.deletingPathExtension().lastPathComponent)
+                            .foregroundStyle(Color.primary)
+                        Spacer()
+                        if track == current {
+                            Image(systemName: "checkmark").foregroundStyle(Color.primary)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(track == current ? .isSelected : [])
+            }
+            .overlay {
+                if shown.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search this folder")
+            .navigationTitle("Pick an MP3 file")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Files") {
+                        browse()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// Slider with a knob 30% smaller than the system one (27×17 pt instead of about 38×24).
+private struct FeelSlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var label: String
+    var step: Double
+    var valueText: String
+    var onTouch: () -> Void = {}
+    private let knob = CGSize(width: 27, height: 17)
+
+    var body: some View {
+        GeometryReader { geo in
+            let span = max(range.upperBound - range.lowerBound, 0.0001)
+            let f = CGFloat(min(max((value - range.lowerBound) / span, 0), 1))
+            let x = f * max(geo.size.width - knob.width, 0)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(white: 0.18)).frame(height: 6)
+                Capsule().fill(Palette.panInk).frame(width: x + knob.width / 2, height: 6)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: knob.width, height: knob.height)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: x)
+            }
+            .frame(maxHeight: .infinity)
+            .transaction { $0.animation = nil }
+            .contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { g in
+                onTouch()
+                let nf = min(max((g.location.x - knob.width / 2) / max(geo.size.width - knob.width, 1), 0), 1)
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { value = range.lowerBound + Double(nf) * span }
+            })
+        }
+        .frame(height: 34)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue(valueText)
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: value = min(value + step, range.upperBound)
+            case .decrement: value = max(value - step, range.lowerBound)
+            @unknown default: break
+            }
+        }
+    }
+}
+
+/// The red seek line on the hole screen. Its red knob carries Play/Pause: tapping the knob plays or
+/// pauses the song, tapping the line jumps there, and sliding moves the song. While sliding, the
+/// line lifts above the thumb so it stays in sight.
+private struct HoleSeek: View {
+    @Bindable var model: PlayerModel
+    @State private var sliding = false
+    private let knob = CGSize(width: 46, height: 30)
+    private static let lift: CGFloat = 64
+
+    var body: some View {
+        GeometryReader { geo in
+            let span = max(model.duration, 0.1)
+            let usable = max(geo.size.width - knob.width, 1)
+            let x = CGFloat(min(max(model.current / span, 0), 1)) * usable
+            let seek = { (px: CGFloat) in
+                let nf = min(max((px - knob.width / 2) / usable, 0), 1)
+                model.seek(to: Double(nf) * span)
+            }
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(white: 0.3)).frame(height: 6)
+                Capsule().fill(Color.red).frame(width: x + knob.width / 2, height: 6)
+                Capsule()
+                    .fill(Color.red)
+                    .frame(width: knob.width, height: knob.height)
+                    .overlay(
+                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                    .offset(x: x)
+            }
+            .transaction { $0.animation = nil }
+            .offset(y: sliding ? -Self.lift : 0)
+            .animation(.spring(duration: 0.25), value: sliding)
+            // The touch area stays where the line rests, whether or not the line is lifted.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    if !sliding && hypot(g.translation.width, g.translation.height) > 6 { sliding = true }
+                    if sliding { seek(g.location.x) }
+                }
+                .onEnded { g in
+                    if !sliding {
+                        if (x - 6...x + knob.width + 6).contains(g.startLocation.x) { model.togglePlay() } else { seek(g.location.x) }
+                    }
+                    sliding = false
+                })
+        }
+        .frame(height: 34)
+        .accessibilityElement()
+        .accessibilityLabel("Seek")
+        .accessibilityValue(fmt(model.current))
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: model.seek(to: min(model.current + 5, model.duration))
+            case .decrement: model.seek(to: max(model.current - 5, 0))
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: model.isPlaying ? "Pause" : "Play") { model.togglePlay() }
+    }
+}
+
+/// GitHub-style grid of the song: one column per moment, 7 bands (low at the bottom),
+/// darker = quieter, white = loudest. A thin red line marks where the song is now; every cell
+/// it has passed blinks as one of the Volume card's lights.
+private struct FrequencyGrid: View {
+    var grid: [[Int]]
+    var progress: Double
+    /// How many lights are on in each of the Volume card's three rows (0...6).
+    var lit: [Int] = [0, 0, 0]
+    static let shades: [Color] = [Color(white: 0.13), Color(white: 0.28), Color(white: 0.48), Color(white: 0.72), Color(white: 0.95)]
+
+    /// Which light a cell copies: every run of 6 cells in a row is one of the Volume card's
+    /// rows (picked by a fixed hash, so the pattern looks random but never changes), and each
+    /// cell is one of that row's 6 lights, shuffled.
+    static func light(column c: Int, row r: Int) -> (row: Int, index: Int) {
+        let g = c / 6
+        var h = UInt32(truncatingIfNeeded: g &* 73856093) ^ UInt32(truncatingIfNeeded: r &* 19349663)
+        h = (h ^ (h >> 13)) &* 0x5bd1e995
+        h ^= h >> 15
+        let lightRow = Int(h % 3)
+        let index = (c % 6 * 5 + Int((h >> 8) % 6)) % 6
+        return (lightRow, index)
+    }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let rows = 7
+            let gap: CGFloat = 1.5
+            let cell = max(1, (size.height - gap * CGFloat(rows - 1)) / CGFloat(rows))
+            let cols = max(1, Int((size.width + gap) / (cell + gap)))
+            let used = CGFloat(cols) * (cell + gap) - gap
+            let x0 = (size.width - used) / 2
+            func rect(_ c: Int, _ r: Int) -> CGRect {
+                CGRect(x: x0 + CGFloat(c) * (cell + gap), y: size.height - CGFloat(r + 1) * cell - CGFloat(r) * gap,
+                       width: cell, height: cell)
+            }
+            for c in 0..<cols {
+                for r in 0..<rows {
+                    var level = 0
+                    if !grid.isEmpty {
+                        let a = c * grid.count / cols
+                        let b = max(a + 1, (c + 1) * grid.count / cols)
+                        level = (a..<min(b, grid.count)).map { grid[$0][r] }.max() ?? 0
+                    }
+                    ctx.fill(Path(roundedRect: rect(c, r), cornerRadius: cell * 0.25), with: .color(Self.shades[level]))
+                }
+            }
+            let px = x0 + CGFloat(min(max(progress, 0), 1)) * used
+            // Cells the red line has passed blink with the Volume card's lights, at half brightness.
+            let passed = Int((px - x0) / (cell + gap))
+            if passed > 0, lit.contains(where: { $0 > 0 }) {
+                ctx.drawLayer { glow in
+                    glow.addFilter(.shadow(color: .white.opacity(0.45), radius: cell * 0.7))
+                    for c in 0..<min(passed, cols) {
+                        for r in 0..<rows {
+                            let l = Self.light(column: c, row: r)
+                            guard l.row < lit.count, lit[l.row] > l.index else { continue }
+                            glow.fill(Path(roundedRect: rect(c, r), cornerRadius: cell * 0.25),
+                                      with: .color(.white.opacity(0.5)))
+                        }
+                    }
+                }
+            }
+            ctx.fill(Path(CGRect(x: px - 0.75, y: 0, width: 1.5, height: size.height)), with: .color(Color(uiColor: .systemRed)))
+        }
+        .accessibilityElement()
+        .accessibilityLabel(grid.isEmpty ? "Frequency map, measuring the song" : "Frequency map of the song")
+    }
+}
+
+/// A black screen covered edge to edge with the light row you tapped, repeated: pills of six
+/// 16 pt holes, the same size and spacing as in the Volume card, laid on a grid that starts
+/// exactly on the card's own three rows.
+///
+/// Zooming out is a self-similar (fractal) zoom built from two copies of the tiled pattern. With
+/// t = log_R(zoom) and f = frac(t), the "fine" copy shrinks from scale 1 to 1/R (holes get smaller
+/// and more numerous) while a "coarse" copy, scale R^(1-f), closes in with weight f: fine holes
+/// outside the coarse holes fade away, the ones inside stay. At the end of each step only the tiny
+/// holes inside the big holes remain, so the tiny holes together draw the same pattern; they then
+/// merge into whole holes, which is the picture the step began with, so the zoom loops forever.
+/// Holes are cut out of the black, never painted, so they always show the blur behind them.
+/// Below zoom 1 (pinching out) the plain pattern grows, up to R times its size.
+private struct LightsScreen: View {
+    var count: Int
+    /// The Volume card's three light rows, in screen coordinates.
+    var anchor: CGRect
+    var zoom: CGFloat = 1
+    static let R: CGFloat = 4
+
+    var body: some View {
+        Canvas { ctx, size in
+            let full = Path(CGRect(origin: .zero, size: size))
+            let solid = Image(uiImage: Self.tile(count, solid: true))
+            let marks = Image(uiImage: Self.tile(count, solid: false))
+            let o = anchor == .zero ? CGPoint(x: size.width / 2, y: size.height / 2) : anchor.origin
+            let c = anchor == .zero ? o : CGPoint(x: anchor.midX, y: anchor.midY)
+            let t = log(zoom) / log(Self.R)
+            let f = t - floor(t)
+            // (scale, weight of its holes in the mask, weight of its outlines and closed lights).
+            let levels: [(CGFloat, Double, Double)]
+            if t < 0 {
+                levels = [(pow(Self.R, -t), 1, 1)]
+            } else {
+                let merge = f < 0.85 ? 0 : (f - 0.85) / 0.15
+                let fade = Double(merge * merge * (3 - 2 * merge))
+                levels = [(pow(Self.R, 1 - f), Double(f), Double(f)),
+                          (pow(Self.R, -f), 1 - fade, Double(1 - f))]
+            }
+            // Scale about the lights' centre, keeping the grid's origin on the lights.
+            func origin(_ scale: CGFloat) -> CGPoint {
+                CGPoint(x: c.x + (o.x - c.x) * scale, y: c.y + (o.y - c.y) * scale)
+            }
+            ctx.drawLayer { cover in
+                // The black, with each level's pill outlines and closed lights drawn on it...
+                cover.fill(full, with: .color(Palette.pan))
+                for (scale, _, alpha) in levels where alpha > 0.001 {
+                    var l = cover
+                    l.opacity = alpha
+                    l.fill(full, with: .tiledImage(marks, origin: origin(scale), scale: scale))
+                }
+                // ...then the open holes cut out of it.
+                cover.blendMode = .destinationOut
+                cover.drawLayer { see in
+                    see.fill(full, with: .color(.white))
+                    see.blendMode = .destinationOut
+                    for (scale, alpha, _) in levels where alpha > 0.001 {
+                        var l = see
+                        l.opacity = alpha
+                        l.fill(full, with: .tiledImage(solid, origin: origin(scale), scale: scale))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One grid cell: a pill of six 16 pt lights plus the 4 pt gap after it. `solid` is the mask:
+    /// opaque everywhere except the open lights. Otherwise the marks drawn on the black: the pill's
+    /// outline and the closed lights in dark grey, on a clear background.
+    @MainActor static var tiles: [Int: UIImage] = [:]
+    @MainActor static func tile(_ count: Int, solid: Bool) -> UIImage {
+        let key = count * 2 + (solid ? 1 : 0)
+        if let t = tiles[key] { return t }
+        let d: CGFloat = 16, gap: CGFloat = 4, padX: CGFloat = 7, padY: CGFloat = 3, between: CGFloat = 4
+        let pillW = 6 * d + 5 * gap + 2 * padX, pillH = d + 2 * padY
+        let open = min(max(count, 0), 6)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 4
+        fmt.opaque = false
+        let img = UIGraphicsImageRenderer(size: CGSize(width: pillW + between, height: pillH + between), format: fmt).image { r in
+            let cg = r.cgContext
+            if solid {
+                UIColor.white.setFill()
+                cg.fill(CGRect(x: 0, y: 0, width: pillW + between, height: pillH + between))
+                cg.setBlendMode(.clear)
+                for i in 0..<open {
+                    cg.fillEllipse(in: CGRect(x: padX + CGFloat(i) * (d + gap), y: padY, width: d, height: d))
+                }
+            } else {
+                UIColor(white: 0.23, alpha: 1).setStroke()
+                let pill = UIBezierPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: pillW - 1, height: pillH - 1), cornerRadius: pillH / 2)
+                pill.lineWidth = 1
+                pill.stroke()
+                UIColor(white: 0.16, alpha: 1).setFill()
+                for i in open..<6 {
+                    cg.fillEllipse(in: CGRect(x: padX + CGFloat(i) * (d + gap), y: padY, width: d, height: d))
+                }
+            }
+        }
+        tiles[key] = img
+        return img
+    }
+}
+
+/// A two-finger pinch that reports how much the fingers moved apart since the last report
+/// (>1 apart, <1 together). Each report starts fresh, so the zoom never jumps between pinches.
+private struct Pinch: UIGestureRecognizerRepresentable {
+    var onScale: (CGFloat) -> Void
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer { UIPinchGestureRecognizer() }
+    func handleUIGestureRecognizerAction(_ g: UIPinchGestureRecognizer, context: Context) {
+        guard g.state == .began || g.state == .changed, g.scale > 0 else { return }
+        onScale(g.scale)
+        g.scale = 1
+    }
+}
+
+private struct SecondsPicker: View {
+    @Binding var selected: Int
+    var done: () -> Void
+    var body: some View {
+        VStack(spacing: 4) {
+            ForEach([10, 20, 30], id: \.self) { s in
+                Button {
+                    selected = s
+                    done()
+                } label: {
+                    Text("\(s) seconds")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(selected == s ? .black : Palette.panInk)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .background(selected == s ? Palette.panInk : .clear, in: Capsule())
+                }
+                .accessibilityAddTraits(selected == s ? .isSelected : [])
+            }
+        }
+        .padding(6)
+        .frame(width: 160)
+        .background(Color(white: 0.11))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct Lights: View {
+    var lit: [Int]
+    /// Tapping a row opens the full-screen holes that follow that row.
+    var onTapRow: (Int) -> Void = { _ in }
+    var onFrame: (CGRect) -> Void = { _ in }
+    var body: some View {
+        HStack(spacing: 2) {
+        Text("See")
+            .font(.system(size: 13))
+            .foregroundStyle(Palette.panDim)
+            .fixedSize()
+            .rotationEffect(.degrees(-90))
+            .frame(width: 16, height: 40)
+        VStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { r in
+                HStack(spacing: 4) {
+                    ForEach(0..<6, id: \.self) { i in
+                        let on = i < lit[r]
+                        Circle()
+                            .fill(on ? Color.white : Palette.ledOff)
+                            .shadow(color: on ? .white.opacity(0.8) : .clear, radius: 4)
+                            .frame(width: 16, height: 16)
+                    }
+                }
+                .padding(.vertical, 3)
+                .padding(.horizontal, 7)
+                .overlay(Capsule().stroke(Palette.panLine))
+                .contentShape(Capsule())
+                .onTapGesture { onTapRow(r) }
+            }
+        }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onFrame($0) }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A record whose rotation follows the playback position.
+private struct Disk: View {
+    var name: String
+    var angle: Double
+    var body: some View {
+        GeometryReader { geo in
+            let d = min(geo.size.width, geo.size.height)
+            ZStack {
+                Canvas { ctx, size in
+                    let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let r = size.width / 2
+                    ctx.fill(Path(ellipseIn: CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.04)))
+                    var rr = r - 3
+                    while rr > r * 0.4 {
+                        ctx.stroke(Path(ellipseIn: CGRect(x: c.x - rr, y: c.y - rr, width: rr * 2, height: rr * 2)),
+                                   with: .color(Color(white: 0.14)), lineWidth: 1.6)
+                        rr -= 5
+                    }
+                }
+                Circle()
+                    .fill(Palette.ink)
+                    .frame(width: d * 0.38, height: d * 0.38)
+                    .overlay(
+                        Text(name)
+                            .font(.system(size: max(10, d * 0.055), weight: .heavy))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Palette.onInk)
+                            .padding(d * 0.04)
+                            .frame(width: d * 0.38, height: d * 0.38)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.4)
+                    )
+            }
+            .frame(width: d, height: d)
+            .rotationEffect(.degrees(angle))
+            .shadow(color: .black.opacity(0.3), radius: 12, y: 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Record: \(name)")
+    }
+}
+
+// MARK: Back: hear the lyrics
+
+/// Shows a note's Markdown: `#` lines as headings, the rest with inline **bold**, *italic* and `code`.
+/// While a song plays, its first `lit` words are bright and the words still to come are dim.
+private struct MarkdownText: View {
+    var source: String
+    var lit: Int? = nil
+
+    struct Line: Identifiable {
+        var id: Int
+        var size: CGFloat
+        var weight: Font.Weight
+        var text: AttributedString
+        var isEmpty: Bool
+        var wordsBefore: Int
+        var words: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Self.lines(source)) { l in
+                Group {
+                    if l.isEmpty {
+                        Color.clear.frame(height: 4)
+                    } else {
+                        Text(shaded(l))
+                            .font(.system(size: l.size, weight: l.weight))
+                            .lineSpacing(3)
+                            .padding(.top, l.size == 18 ? 6 : 0)
+                    }
+                }
+                .id(l.id)
+            }
+        }
+    }
+
+    /// The words after the lit ones are dimmed.
+    private func shaded(_ l: Line) -> AttributedString {
+        guard let lit else { return l.text }
+        let k = lit - l.wordsBefore
+        guard k < l.words else { return l.text }
+        var a = l.text
+        var count = 0, inWord = false
+        var cut = a.endIndex
+        for i in a.characters.indices {
+            let ws = a.characters[i].isWhitespace
+            if !ws && !inWord {
+                count += 1
+                if count > k { cut = i; break }
+            }
+            inWord = !ws
+        }
+        a[cut..<a.endIndex].foregroundColor = Palette.ink.opacity(0.3)
+        return a
+    }
+
+    static func lines(_ source: String) -> [Line] {
+        var out: [Line] = []
+        var before = 0
+        for (i, raw) in source.components(separatedBy: "\n").enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            var body = raw, size: CGFloat = 16, weight = Font.Weight.regular
+            if line.hasPrefix("### ") { body = String(line.dropFirst(4)); size = 16; weight = .semibold }
+            else if line.hasPrefix("## ") { body = String(line.dropFirst(3)); size = 18; weight = .bold }
+            else if line.hasPrefix("# ") { body = String(line.dropFirst(2)); size = 22; weight = .bold }
+            let text = (try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                ?? AttributedString(body)
+            let words = String(text.characters).split(whereSeparator: { $0.isWhitespace }).count
+            out.append(Line(id: i, size: size, weight: weight, text: text, isEmpty: line.isEmpty,
+                            wordsBefore: before, words: words))
+            before += words
+        }
+        return out
+    }
+
+}
+
+/// A bright light from the "Playing on" button to the Dynamic Island, then a flash that
+/// dissolves into the island's black, when the sound moves to an AirPlay device.
+private struct AirPlayLight: View {
+    var model: PlayerModel
+    var from: CGRect
+    private var name: String { model.outputName }
+    private var icon: String { model.outputIcon }
+    /// 0 hidden, 1 at the button, 2 at the island, 3 flash, 4 island open in full, 5 closing.
+    @State private var stage = 0
+
+    private var window: UIWindow? { (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow }
+    private var island: CGPoint {
+        let top = window?.safeAreaInsets.top ?? 59
+        return CGPoint(x: (window?.bounds.width ?? 400) / 2, y: top / 2)
+    }
+    /// The island opened in full, as a Live Activity's expanded view.
+    private var openSize: CGSize { CGSize(width: (window?.bounds.width ?? 400) - 20, height: 150) }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            Circle()
+                .fill(.white)
+                .frame(width: 18, height: 18)
+                .shadow(color: .white, radius: 12)
+                .shadow(color: .white.opacity(0.8), radius: 24)
+                .scaleEffect(stage == 2 ? 0.6 : 1)
+                .position(stage >= 2 ? island : CGPoint(x: from.midX, y: from.midY))
+                .opacity(stage == 1 || stage == 2 ? 1 : 0)
+            let open = stage == 4
+            RoundedRectangle(cornerRadius: open ? 46 : 25, style: .continuous)
+                .fill(stage == 3 ? Color.white : Color.black)
+                .frame(width: open ? openSize.width : (stage == 3 ? 170 : 126),
+                       height: open ? openSize.height : (stage == 3 ? 50 : 37))
+                .shadow(color: .white.opacity(stage == 3 ? 1 : 0), radius: 30)
+                .overlay { if open { openContent.transition(.opacity) } }
+                .position(x: island.x, y: open ? island.y - 18.5 + openSize.height / 2 : island.y)
+                .opacity(stage >= 3 ? 1 : 0)
+        }
+        .onChange(of: model.airPlayArrivals) {
+            guard from != .zero else { return }
+            Task {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { stage = 1 }
+                try? await Task.sleep(for: .milliseconds(50))
+                withAnimation(.easeIn(duration: 0.4)) { stage = 2 }
+                try? await Task.sleep(for: .milliseconds(400))
+                withAnimation(.easeOut(duration: 0.18)) { stage = 3 }
+                try? await Task.sleep(for: .milliseconds(200))
+                // The island opens in full for 2 seconds: the sound has left the iPhone for the device.
+                withAnimation(.spring(duration: 0.45, bounce: 0.2)) { stage = 4 }
+                try? await Task.sleep(for: .milliseconds(2450))
+                withAnimation(.spring(duration: 0.4, bounce: 0.1)) { stage = 5 }
+                try? await Task.sleep(for: .milliseconds(450))
+                withAnimation(.easeOut(duration: 0.25)) { stage = 0 }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var openContent: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Image("Logo")
+                    .resizable()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Playing on")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.6))
+                    Text(name)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 14) {
+                Image(systemName: "iphone")
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 15, weight: .bold))
+                    .symbolEffect(.wiggle.right, options: .repeat(.continuous))
+                Image(systemName: icon == "iphone" ? "airplayaudio" : icon)
+            }
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 26)
+        .padding(.top, 44)
+        .padding(.bottom, 16)
+    }
+}
+
+/// Opens Feel's own page in the Settings app (reminder time, notifications).
+private struct AppSettingsButton: View {
+    var body: some View {
+        Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
+            // The Notifications symbol from the Settings app: the page holds the reminder time
+                // and Feel's notification settings.
+            Image(systemName: "app.badge")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Palette.soft)
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Reminder and notification settings")
+    }
+}
+
+/// A sideways swipe anywhere on a view, recognised alongside scrolling (UIKit pan with a
+/// delegate that allows simultaneous recognition), so it also works over scrolling text.
+private struct SideSwipe: UIGestureRecognizerRepresentable {
+    var onSwipe: () -> Void
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let g = UIPanGestureRecognizer()
+        g.delegate = context.coordinator
+        return g
+    }
+    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
+        guard g.state == .ended else { return }
+        let t = g.translation(in: g.view)
+        if isSwipe(CGSize(width: t.x, height: t.y)) { onSwipe() }
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
+private struct BackFace: View {
+    var text: String
+    /// Words lit so far while the song plays (nil: the whole note is lit).
+    var lit: Int?
+    var flip: () -> Void
+    @State private var manage = false
+    var body: some View {
+        Card {
+            VStack(spacing: 14) {
+                (Text("hear the ") + Text("lyrics").italic())
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(Palette.ink)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
+                    .arrive()
+                // Stays where you scrolled it: new words light up without moving the text.
+                ScrollView {
+                    MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text,
+                                 lit: lit)
+                        .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .arrive()
+                HStack(spacing: 18) {
+                    Button("Manage subscription") { manage = true }
+                    // Every App Store subscription on this Apple Account, in the App Store app.
+                    Link("App Store subscriptions", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.soft)
+                .arrive()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: flip)
+        // Works over the scrolling text too.
+        .gesture(SideSwipe(onSwipe: flip))
+        .manageSubscriptionsSheet(isPresented: $manage)
+        .accessibilityAction(named: "Show player", flip)
+    }
+}
+
+/// Holds Feel's hidden MPVolumeView in the window, so the Volume line can set the iPhone's volume.
+private struct VolumeHost: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.addSubview(SystemVolume.shared.view)
+        return v
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}

@@ -1,0 +1,16 @@
+# Generated: run `xcodegen generate` to make the Xcode project.
+Feel.xcodeproj/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+
+# Not part of the public app code.
+DevOnly/
+MEMORY.md
+AGENTS.md
+CLAUDE.md
+RULINGS.md
+.claude/
+Feel/Resources/

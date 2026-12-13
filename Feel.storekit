@@ -1,0 +1,44 @@
+{
+  "identifier" : "9A1F7C2E",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "22699733",
+      "localizations" : [],
+      "name" : "Feel",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "3.00",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6846710516",
+          "introductoryOffer" : {
+            "internalID" : "1A2B3C4D",
+            "numberOfPeriods" : 1,
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
+          "localizations" : [
+            { "description" : "Your private music folder, seen and heard.", "displayName" : "Feel Monthly", "locale" : "en_US" }
+          ],
+          "productID" : "fyi.roh.feel.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Feel Monthly",
+          "subscriptionGroupID" : "22699733",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        }
+      ]
+    }
+  ],
+  "version" : { "major" : 4, "minor" : 0 }
+}

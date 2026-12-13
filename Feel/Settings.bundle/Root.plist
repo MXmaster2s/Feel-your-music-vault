@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>FooterText</key>
+			<string>Feel reminds you once a day: “Remember how you feel, play that music from your iPhone folder now.” The new time applies the next time you open Feel.</string>
+			<key>Title</key>
+			<string>Daily reminder</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<integer>1260</integer>
+			<key>Key</key>
+			<string>reminderMinutes</string>
+			<key>Title</key>
+			<string>Time</string>
+			<key>Titles</key>
+			<array>
+				<string>Off</string>
+				<string>12:00 AM</string>
+				<string>12:30 AM</string>
+				<string>1:00 AM</string>
+				<string>1:30 AM</string>
+				<string>2:00 AM</string>
+				<string>2:30 AM</string>
+				<string>3:00 AM</string>
+				<string>3:30 AM</string>
+				<string>4:00 AM</string>
+				<string>4:30 AM</string>
+				<string>5:00 AM</string>
+				<string>5:30 AM</string>
+				<string>6:00 AM</string>
+				<string>6:30 AM</string>
+				<string>7:00 AM</string>
+				<string>7:30 AM</string>
+				<string>8:00 AM</string>
+				<string>8:30 AM</string>
+				<string>9:00 AM</string>
+				<string>9:30 AM</string>
+				<string>10:00 AM</string>
+				<string>10:30 AM</string>
+				<string>11:00 AM</string>
+				<string>11:30 AM</string>
+				<string>12:00 PM</string>
+				<string>12:30 PM</string>
+				<string>1:00 PM</string>
+				<string>1:30 PM</string>
+				<string>2:00 PM</string>
+				<string>2:30 PM</string>
+				<string>3:00 PM</string>
+				<string>3:30 PM</string>
+				<string>4:00 PM</string>
+				<string>4:30 PM</string>
+				<string>5:00 PM</string>
+				<string>5:30 PM</string>
+				<string>6:00 PM</string>
+				<string>6:30 PM</string>
+				<string>7:00 PM</string>
+				<string>7:30 PM</string>
+				<string>8:00 PM</string>
+				<string>8:30 PM</string>
+				<string>9:00 PM</string>
+				<string>9:30 PM</string>
+				<string>10:00 PM</string>
+				<string>10:30 PM</string>
+				<string>11:00 PM</string>
+				<string>11:30 PM</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<integer>-1</integer>
+				<integer>0</integer>
+				<integer>30</integer>
+				<integer>60</integer>
+				<integer>90</integer>
+				<integer>120</integer>
+				<integer>150</integer>
+				<integer>180</integer>
+				<integer>210</integer>
+				<integer>240</integer>
+				<integer>270</integer>
+				<integer>300</integer>
+				<integer>330</integer>
+				<integer>360</integer>
+				<integer>390</integer>
+				<integer>420</integer>
+				<integer>450</integer>
+				<integer>480</integer>
+				<integer>510</integer>
+				<integer>540</integer>
+				<integer>570</integer>
+				<integer>600</integer>
+				<integer>630</integer>
+				<integer>660</integer>
+				<integer>690</integer>
+				<integer>720</integer>
+				<integer>750</integer>
+				<integer>780</integer>
+				<integer>810</integer>
+				<integer>840</integer>
+				<integer>870</integer>
+				<integer>900</integer>
+				<integer>930</integer>
+				<integer>960</integer>
+				<integer>990</integer>
+				<integer>1020</integer>
+				<integer>1050</integer>
+				<integer>1080</integer>
+				<integer>1110</integer>
+				<integer>1140</integer>
+				<integer>1170</integer>
+				<integer>1200</integer>
+				<integer>1230</integer>
+				<integer>1260</integer>
+				<integer>1290</integer>
+				<integer>1320</integer>
+				<integer>1350</integer>
+				<integer>1380</integer>
+				<integer>1410</integer>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

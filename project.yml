@@ -1,0 +1,112 @@
+name: Feel
+options:
+  bundleIdPrefix: fyi.roh
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Feel:
+    type: application
+    platform: iOS
+    sources:
+      - path: Feel
+        excludes:
+          - Info.plist
+      - path: Shared
+    dependencies:
+      - target: FeelActivity
+    entitlements:
+      path: Feel/Feel.entitlements
+      properties:
+        com.apple.security.application-groups: [group.fyi.roh.feel]
+    info:
+      path: Feel/Info.plist
+      properties:
+        CFBundleDisplayName: Feel
+        UILaunchScreen:
+          UIColorName: LaunchBlack
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [audio]
+        # Declares long-form audio before Feel runs: AirPlay 2 suggestions and HomePod hand-off use it.
+        AVInitialRouteSharingPolicy: LongFormAudio
+        NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi to show the name of the one your song is playing on.
+        NSBonjourServices: [_airplay._tcp]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: fyi.roh.feel
+            CFBundleURLSchemes: [feel]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fyi.roh.feel
+        DEVELOPMENT_TEAM: 27F9SH746V
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+    # The owner's own song and its note live in DevOnly/ and are copied into
+    # Debug builds only (his Xcode and device installs). Release builds (TestFlight, App Store) never carry them.
+    postCompileScripts:
+      - name: Copy demo song and note if present (Debug only)
+        basedOnDependencyAnalysis: false
+        script: |
+          # Optional: the folder is not part of the public code, and the app works without it.
+          if [ "$CONFIGURATION" = "Debug" ] && [ -f "$SRCROOT/DevOnly/see-the-music.mp3" ]; then
+            cp "$SRCROOT/DevOnly/see-the-music.mp3" "$SRCROOT/DevOnly/hear-the-lyrics.md" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+          fi
+  FeelActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FeelActivity
+        excludes:
+          - Info.plist
+      - path: Shared
+    entitlements:
+      path: FeelActivity/FeelActivity.entitlements
+      properties:
+        com.apple.security.application-groups: [group.fyi.roh.feel]
+    info:
+      path: FeelActivity/Info.plist
+      properties:
+        CFBundleDisplayName: Feel
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fyi.roh.feel.activity
+        DEVELOPMENT_TEAM: 27F9SH746V
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+  FeelTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FeelTests
+      - path: Feel.storekit
+        buildPhase: resources
+    dependencies:
+      - target: Feel
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: fyi.roh.feel.tests
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  Feel:
+    build:
+      targets:
+        Feel: all
+        FeelTests: [test]
+    test:
+      targets:
+        - FeelTests
+    run:
+      config: Debug
+      # Local StoreKit testing in Xcode: the $3.00/month plan with a 1-week free trial.
+      storeKitConfiguration: Feel.storekit
