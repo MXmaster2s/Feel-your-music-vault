@@ -38,12 +38,22 @@ final class PlayerModel {
     @ObservationIgnored private var pressID = 0
     var current: TimeInterval = 0
     var duration: TimeInterval = 0
-    var loop = false { didSet { if loop != oldValue { updateLive() } } }
+    var loop = false {
+        didSet {
+            guard loop != oldValue else { return }
+            updateLive()
+            FeelTVLink.shared.send(TVMessage(kind: .loop, loop: loop))
+        }
+    }
     /// The iPhone's volume, so it is the volume of whatever Feel plays on (speaker, headphones,
     /// Apple TV, HomePod). The player itself stays at full.
     var volume: Float = 0.9 {
         didSet {
-            if !volumeFromSystem { SystemVolume.shared.set(volume) }
+            if FeelTVLink.shared.soundOnTV {
+                FeelTVLink.shared.send(TVMessage(kind: .volume, volume: volume))
+            } else if !volumeFromSystem {
+                SystemVolume.shared.set(volume)
+            }
             if Int((volume * 10).rounded()) != Int((oldValue * 10).rounded()) { updateLive() }
         }
     }
@@ -137,6 +147,8 @@ final class PlayerModel {
             Task { @MainActor in self?.systemVolumeChanged(v) }
         }
         AirPlayDirectory.shared.onChange = { [weak self] in self?.updateRoute() }
+        FeelTVLink.shared.onSoundToTV = { [weak self] in self?.startOnTV() }
+        FeelTVLink.shared.onSoundBack = { [weak self] in self?.player?.volume = 1 }
     }
 
     /// Sound moved to an AirPlay device (the system picker, or holding the iPhone near a HomePod
@@ -165,6 +177,20 @@ final class PlayerModel {
     /// The system device list (opened from the last card) is on screen.
     @ObservationIgnored var routePickerOpen = false
 
+    /// Feel TV connected: the light flies up and the island opens ("Playing on Feel TV"), the TV
+    /// glows as the light reaches it, then the song plays there. The iPhone's own player keeps
+    /// running silently, in step, so its screen and controls work as always.
+    private func startOnTV() {
+        let link = FeelTVLink.shared
+        player?.volume = 0
+        airPlayArrivals += 1
+        // Feel TV plays its own light before the music starts; it only needs the song.
+        if let f = playFile { link.sendSong(f, name: trackName) }
+        link.send(TVMessage(kind: .loop, loop: loop))
+        link.send(TVMessage(kind: .volume, volume: volume))
+        if isPlaying { link.send(TVMessage(kind: .play, position: current)) } else { togglePlay() }
+    }
+
     func routePickerClosed() {
         // The list closed: if a device was picked while it was open, the light goes now.
         let wasOpen = routePickerOpen
@@ -180,6 +206,8 @@ final class PlayerModel {
         guard Date().timeIntervalSince(lastArrival) > 6 else { return }
         lastArrival = Date()
         airPlayArrivals += 1
+        FeelTVLink.shared.remindIfAppleTVWithoutFeelTV { [weak self] in self?.outputIcon ?? "" }
+        if AVAudioRouteCheck.isAirPlay { FeelTVLink.shared.noticeAirPlayWhileFeelTVOpen() }
         guard !isPlaying else { return }
         Task {
             try? await Task.sleep(for: .milliseconds(900))
@@ -494,6 +522,7 @@ final class PlayerModel {
         }
         analyse(file: file)
         trackName = url.lastPathComponent
+        FeelTVLink.shared.sendSong(file, name: url.lastPathComponent)
         duration = 0
         current = 0
         isPlaying = false
@@ -563,6 +592,7 @@ final class PlayerModel {
         if isPlaying {
             p.pause()
             isPlaying = false
+            FeelTVLink.shared.send(TVMessage(kind: .pause, position: Self.seconds(p.currentTime())))
             if tapRemaining == nil { stopTimer() }
             lit = [0, 0, 0]
             // Sound already sent to an AirPlay device keeps playing for its buffer's length.
@@ -578,6 +608,7 @@ final class PlayerModel {
                 await Task.detached { try? AVAudioSession.sharedInstance().setActive(true) }.value
                 guard isPlaying, player === p else { return }
                 p.play()
+                FeelTVLink.shared.send(TVMessage(kind: .play, position: Self.seconds(p.currentTime())))
                 if let np = nowPlaying { Task { _ = await np.becomeActiveIfPossible() } }
                 startTimer()
                 settle(start: start, wait: Date().timeIntervalSince(start) + Self.outputWait())
@@ -622,6 +653,7 @@ final class PlayerModel {
     @ObservationIgnored private var seekLiveTask: Task<Void, Never>?
 
     func seek(to t: TimeInterval) {
+        FeelTVLink.shared.send(TVMessage(kind: .seek, position: t))
         // The widget's time follows once the line stops moving (not on every step of a drag).
         seekLiveTask?.cancel()
         seekLiveTask = Task {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct FeelApp: App {
@@ -17,6 +18,20 @@ struct FeelApp: App {
         FeelRemote.volume = { model.volume = Float(min(max(Double(model.volume) + $0, 0), 1)) }
         FeelRemote.hide = { LiveFeel.hide() }
         FeelRemote.loop = { model.loop.toggle() }
+        // Feel's notifications show as banners while Feel is open; Feel TV is looked for on the Wi-Fi.
+        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        FeelTVLink.shared.start()
+        // The Apple TV remote, through Feel TV.
+        FeelTVLink.shared.onRemote = { action in
+            switch action {
+            case "toggle": model.togglePlay()
+            case "back": model.seek(to: max(model.current - 10, 0))
+            case "forward": model.seek(to: min(model.current + 10, max(model.duration - 0.5, 0)))
+            case "loop": model.loop.toggle()
+            case "flip": MirrorUI.shared.flipRequests += 1
+            default: break
+            }
+        }
     }
 
     var body: some Scene {

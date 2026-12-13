@@ -11,6 +11,7 @@ Website: [feelmusic.app](https://feelmusic.app)
 - **Notes.** Turn the card over to read the song's note; its words light up as the song plays.
 - **Speakers and TVs.** Send the song to AirPlay speakers, HomePod and Apple TV (AirPlay 2), or hold the iPhone near a HomePod to hand it over. The Volume line sets the loudness of whatever Feel plays on.
 - **Outside the app.** A Live Activity in the Dynamic Island and on the Lock Screen, Home Screen widgets (medium and large) with Play/Pause, loop and volume, Now Playing artwork for the Lock Screen and Apple TV, and a daily reminder.
+- **Feel TV (Apple TV).** While Feel is open on the iPhone and on an Apple TV on the same Wi-Fi, the TV copies the iPhone's screen: the record, time, loop, lights, frequency grid, and the note side with its words lighting up. Tap **Feel TV** in the last card to play the song on the TV itself, after a light rises on the TV screen. The Apple TV remote plays and pauses, moves 10 seconds, turns the card over and turns loop on and off.
 - **Subscription.** A monthly subscription with a 7-day free trial, through the App Store.
 
 ## Build it
@@ -33,6 +34,7 @@ Then in Xcode:
 
 1. Select the **Feel** target and, under **Signing & Capabilities**, choose your own team. Change the bundle identifiers (`fyi.roh.feel`, `fyi.roh.feel.activity`) and the app group (`group.fyi.roh.feel`, in `project.yml` and both `.entitlements` files) to ones you own.
 2. Pick an iPhone simulator and press **Run**.
+3. For Feel TV, choose the **FeelTV** scheme and an Apple TV simulator (or a paired Apple TV), then press **Run**. Both apps find each other on the local network; on a Mac, the firewall may ask whether the simulator's Feel TV may accept incoming connections.
 
 `Feel.storekit` lets you try the subscription in the simulator without the App Store.
 
@@ -63,6 +65,9 @@ The code is written to be read by people and by AI coding agents alike: every fi
 | `Shared/FeelActivity.swift` | State shared by the app and its widgets, and the App Intents behind their buttons. |
 | `Shared/WidgetViews.swift` | The views of the Live Activity and the Home Screen widgets. |
 | `FeelActivity/` | The widget extension: Live Activity and Home Screen widgets. |
+| `Feel/FeelTVLink.swift` | The iPhone's side of Feel TV: finds it on the network, keeps the link alive, sends the screen, the song and the controls, and takes the Apple TV remote's presses. |
+| `Link/FeelTVProtocol.swift` | The messages between the iPhone and Feel TV, shared by both apps. |
+| `FeelTV/` | Feel TV, the Apple TV app: the intro, the light, the copy of the iPhone's screen, its own player, and the remote. |
 | `FeelTests/` | Unit tests. |
 
 ## Contributing

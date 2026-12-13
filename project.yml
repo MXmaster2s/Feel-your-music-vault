@@ -17,6 +17,7 @@ targets:
         excludes:
           - Info.plist
       - path: Shared
+      - path: Link
     dependencies:
       - target: FeelActivity
     entitlements:
@@ -33,8 +34,8 @@ targets:
         UIBackgroundModes: [audio]
         # Declares long-form audio before Feel runs: AirPlay 2 suggestions and HomePod hand-off use it.
         AVInitialRouteSharingPolicy: LongFormAudio
-        NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi to show the name of the one your song is playing on.
-        NSBonjourServices: [_airplay._tcp]
+        NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on and to play on Feel on your Apple TV.
+        NSBonjourServices: [_airplay._tcp, _feeltv._tcp]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
@@ -83,6 +84,34 @@ targets:
         DEVELOPMENT_TEAM: 27F9SH746V
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
+  # Feel on Apple TV: plays the song Feel on the iPhone sends it over the Wi-Fi.
+  FeelTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: FeelTV
+        excludes:
+          - Info.plist
+      - path: Link
+      - path: Feel/FrequencyMap.swift
+    info:
+      path: FeelTV/Info.plist
+      properties:
+        CFBundleDisplayName: Feel
+        UILaunchScreen:
+          UIColorName: LaunchBlack
+        NSLocalNetworkUsageDescription: Feel on your iPhone sends songs to Feel on this Apple TV over your Wi-Fi.
+        NSBonjourServices: [_feeltv._tcp]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        # The same bundle identifier as the iPhone app: one App Store app on iPhone and Apple TV.
+        PRODUCT_BUNDLE_IDENTIFIER: fyi.roh.feel
+        DEVELOPMENT_TEAM: 27F9SH746V
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        TARGETED_DEVICE_FAMILY: "3"
   FeelTests:
     type: bundle.unit-test
     platform: iOS
@@ -98,6 +127,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: fyi.roh.feel.tests
         TARGETED_DEVICE_FAMILY: "1"
 schemes:
+  FeelTV:
+    build:
+      targets:
+        FeelTV: all
+    run:
+      config: Debug
   Feel:
     build:
       targets:

@@ -40,9 +40,10 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_airplay._tcp</string>
+		<string>_feeltv._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Feel finds the speakers and TVs on your Wi-Fi to show the name of the one your song is playing on.</string>
+	<string>Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on and to play on Feel on your Apple TV.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

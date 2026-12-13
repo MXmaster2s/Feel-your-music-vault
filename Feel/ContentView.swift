@@ -194,6 +194,10 @@ struct ContentView: View {
             }
         }
         .environment(\.feelArrived, arrived)
+        // Feel TV copies the screen while both apps are open.
+        .modifier(MirrorSender(model: model))
+        .onChange(of: flipped) { MirrorUI.shared.flipped = flipped }
+        .onChange(of: MirrorUI.shared.flipRequests) { flipped.toggle() }
         // The Live Activity's icon buttons (the app's last card).
         .onOpenURL { url in
             Task {
@@ -448,6 +452,7 @@ private struct FrontFace: View {
             // under the grid so it clears the card's rounded bottom corners.
             .frame(height: showFreq && displayBase > 0 ? (displayBase + 16) * 1.33 - 16 + 12 : nil, alignment: .top)
         }
+        .onChange(of: showFreq) { MirrorUI.shared.showFreq = showFreq }
         .accessibilityAction(named: showFreq ? "Hide frequency map" : "Show frequency map") {
             withAnimation(.spring(duration: 0.45)) { showFreq.toggle() }
         }
@@ -743,6 +748,26 @@ private struct RoutePanel: View {
                 try? await Task.sleep(for: .milliseconds(600))
                 trigger.show()
                 autoOpen = false
+            }
+            // Apple TVs where Feel TV is open: tap to play the song there (tap again to come back).
+            if expanded {
+                ForEach(FeelTVLink.shared.tvs) { tv in
+                    let on = FeelTVLink.shared.connected == tv && FeelTVLink.shared.soundOnTV
+                    Button { FeelTVLink.shared.toggle(tv) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "appletv.fill").font(.system(size: 12))
+                            Text(on ? "On Feel TV" : "Feel TV")
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(on ? Color.black : Palette.panInk)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .frame(maxWidth: .infinity)
+                        .background(on ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+                    }
+                    .accessibilityLabel(on ? "Playing on Feel TV, \(tv.displayName). Tap to play on the iPhone again" : "Play on Feel TV, \(tv.displayName)")
+                }
             }
             if expanded {
                 // Same size, weight, colour and line as the "Bluetooth" caption beside it.
@@ -1360,8 +1385,8 @@ private struct MarkdownText: View {
 private struct AirPlayLight: View {
     var model: PlayerModel
     var from: CGRect
-    private var name: String { model.outputName }
-    private var icon: String { model.outputIcon }
+    private var name: String { FeelTVLink.shared.soundOnTV ? "Feel TV · \(FeelTVLink.shared.connected?.displayName ?? "")" : model.outputName }
+    private var icon: String { FeelTVLink.shared.soundOnTV ? "appletv.fill" : model.outputIcon }
     /// 0 hidden, 1 at the button, 2 at the island, 3 flash, 4 island open in full, 5 closing.
     @State private var stage = 0
 
@@ -1540,4 +1565,53 @@ private struct VolumeHost: UIViewRepresentable {
         return v
     }
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/// What the iPhone's screen shows that the player does not know: which side of the card is up,
+/// and whether the frequency grid is open. Feel TV copies these too.
+@MainActor
+@Observable
+final class MirrorUI {
+    static let shared = MirrorUI()
+    var flipped = false
+    var showFreq = false
+    /// Goes up when the Apple TV remote asks to turn the card over.
+    var flipRequests = 0
+}
+
+/// Sends the screen to Feel TV whenever it changes: the song, play state, lights, side of the
+/// card, lit words, loop and volume. The position goes at least once a second while playing;
+/// the TV counts on in between.
+private struct MirrorSender: ViewModifier {
+    var model: PlayerModel
+
+    static func state(_ model: PlayerModel, exact: Bool) -> MirrorState {
+        MirrorState(track: model.trackName, isPlaying: model.isPlaying,
+                    position: exact ? model.current : model.current.rounded(.down),
+                    duration: model.duration, loop: model.loop, lit: model.lit, volume: model.volume,
+                    flipped: MirrorUI.shared.flipped, litWords: model.litWords,
+                    showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV)
+    }
+
+    static func sendAll(_ model: PlayerModel) {
+        let link = FeelTVLink.shared
+        link.send(TVMessage(kind: .note, text: model.backText))
+        link.send(TVMessage(kind: .grid, grid: model.heatmap))
+        link.send(TVMessage(kind: .mirror, mirror: state(model, exact: true)))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: Self.state(model, exact: false)) {
+                FeelTVLink.shared.send(TVMessage(kind: .mirror, mirror: Self.state(model, exact: true)))
+            }
+            .onChange(of: model.backText) { FeelTVLink.shared.send(TVMessage(kind: .note, text: model.backText)) }
+            .onChange(of: model.heatmap) { FeelTVLink.shared.send(TVMessage(kind: .grid, grid: model.heatmap)) }
+            .onAppear {
+                FeelTVLink.shared.onMirrorStart = { [model] in Self.sendAll(model) }
+                FeelTVLink.shared.onHeartbeat = { [model] in
+                    FeelTVLink.shared.send(TVMessage(kind: .mirror, mirror: Self.state(model, exact: true)))
+                }
+            }
+    }
 }

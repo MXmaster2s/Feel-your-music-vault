@@ -1,0 +1,259 @@
+import Foundation
+import Network
+import Observation
+import UserNotifications
+
+/// Feel TV, as seen from the iPhone: the Apple TVs on the Wi-Fi where Feel TV is open, and the
+/// one Feel is playing on. While connected, Feel TV plays the song (the iPhone sends it the file)
+/// and the iPhone keeps every control; its own player runs silently in step so the screen,
+/// record and lights stay as they are.
+@MainActor
+@Observable
+final class FeelTVLink {
+    static let shared = FeelTVLink()
+
+    struct TV: Identifiable, Equatable {
+        let name: String
+        let endpoint: NWEndpoint
+        /// Feel TV running in the Apple TV simulator on a Mac (for testing), not a real TV.
+        let isSimulator: Bool
+        var id: String { name }
+        static func == (a: TV, b: TV) -> Bool { a.name == b.name }
+
+        /// tvOS gives apps only the generic name "Apple TV"; when exactly one Apple TV is on
+        /// the Wi-Fi, its own name (Mom's Room) comes from its AirPlay advert.
+        @MainActor var displayName: String {
+            let appleTVs = AirPlayDirectory.shared.devices.filter { $0.model.lowercased().hasPrefix("appletv") }
+            if !isSimulator, appleTVs.count == 1 { return appleTVs[0].name }
+            return name
+        }
+    }
+
+    /// Apple TVs with Feel TV open right now.
+    private(set) var tvs: [TV] = []
+    /// The Feel TV copying the iPhone's screen (connected by itself while both apps are open).
+    private(set) var connected: TV?
+    private(set) var connecting: TV?
+    /// The sound plays on that TV (after a tap on Feel TV); otherwise on the iPhone.
+    private(set) var soundOnTV = false
+
+    @ObservationIgnored private var browser: NWBrowser?
+    @ObservationIgnored private var connection: NWConnection?
+    /// Called when the sound should move to the TV (the player starts the song there).
+    @ObservationIgnored var onSoundToTV: (() -> Void)?
+    /// Called when the sound comes back to the iPhone (tap again, or the TV went away).
+    @ObservationIgnored var onSoundBack: (() -> Void)?
+    /// Called when a TV connects: send it everything the screen shows now.
+    @ObservationIgnored var onMirrorStart: (() -> Void)?
+    /// Called every 2 seconds while connected: the screen again, so the TV knows the link is up.
+    @ObservationIgnored var onHeartbeat: (() -> Void)?
+    /// A press on the Apple TV remote: toggle, back, forward, flip or loop.
+    @ObservationIgnored var onRemote: ((String) -> Void)?
+
+    func start() {
+        guard browser == nil else { return }
+        AirPlayDirectory.shared.start()
+        let b = NWBrowser(for: .bonjourWithTXTRecord(type: FeelTVService.type, domain: nil), using: .tcp)
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            let found: [TV] = results.compactMap { r in
+                guard case let .service(name, _, _, _) = r.endpoint else { return nil }
+                var sim = false
+                if case let .bonjour(txt) = r.metadata { sim = txt.dictionary["sim"] == "1" }
+                return TV(name: name, endpoint: r.endpoint, isSimulator: sim)
+            }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // A real Apple TV first, then the simulator; by name within each.
+                self.tvs = found.sorted { ($0.isSimulator ? 1 : 0, $0.name) < ($1.isSimulator ? 1 : 0, $1.name) }
+                self.connectIfNeeded()
+            }
+        }
+        b.start(queue: .main)
+        browser = b
+        // A dropped link heals itself: while Feel TV is listed and not connected, try again.
+        retry = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.connectIfNeeded() }
+        }
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.connected != nil else { return }
+                // Silent for 7 seconds: the link is dead even if iOS has not said so. Start again.
+                if Date().timeIntervalSince(self.lastHeardFromTV) > 7 {
+                    self.dropConnection()
+                    self.connectIfNeeded()
+                    return
+                }
+                self.onHeartbeat?()
+            }
+        }
+    }
+
+    @ObservationIgnored private var retry: Timer?
+    @ObservationIgnored private var heartbeat: Timer?
+    /// When Feel TV last said anything ("still here" every 2 seconds).
+    @ObservationIgnored private var lastHeardFromTV = Date()
+
+    /// Both apps open: connect by itself, so the TV copies the screen. An advert that briefly
+    /// disappears (tvOS hides it while Feel TV is not in front) does not end a working link;
+    /// only a broken connection does. A real Apple TV is preferred over the simulator.
+    private func connectIfNeeded() {
+        guard connecting == nil, let best = tvs.first else { return }
+        if connected == nil {
+            connect(best)
+        } else if let c = connected, c.isSimulator, !best.isSimulator {
+            connect(best)
+        }
+    }
+
+    /// Tapping Feel TV: the sound moves to the TV, or (when already there) back to the iPhone.
+    /// The TV keeps copying the screen either way.
+    func toggle(_ tv: TV) {
+        guard connected == tv else {
+            pendingSound = true
+            connect(tv)
+            return
+        }
+        if soundOnTV {
+            soundOnTV = false
+            send(TVMessage(kind: .stop))
+            onSoundBack?()
+        } else {
+            soundOnTV = true
+            onSoundToTV?()
+        }
+    }
+
+    @ObservationIgnored private var pendingSound = false
+
+    private func connect(_ tv: TV) {
+        connection?.cancel()
+        connected = nil
+        connecting = tv
+        // Keep-alive probes notice a link that died silently (TV asleep, out of Wi-Fi) within seconds.
+        let tcp = NWProtocolTCP.Options()
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 4
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 3
+        let c = NWConnection(to: tv.endpoint, using: NWParameters(tls: nil, tcp: tcp))
+        connection = c
+        c.stateUpdateHandler = { [weak self] state in
+            MainActor.assumeIsolated {
+                guard let self, self.connection === c else { return }
+                switch state {
+                case .ready:
+                    self.connecting = nil
+                    self.lastHeardFromTV = Date()
+                    self.connected = tv
+                    self.onMirrorStart?()
+                    if self.pendingSound {
+                        self.pendingSound = false
+                        self.soundOnTV = true
+                        self.onSoundToTV?()
+                    }
+                case .failed, .cancelled:
+                    self.connecting = nil
+                    self.dropConnection()
+                default: break
+                }
+            }
+        }
+        c.start(queue: .main)
+        TVFrame.receive(on: c, frame: { [weak self] type, data in
+            MainActor.assumeIsolated { self?.lastHeardFromTV = Date() }
+            guard type == TVFrame.control, let m = try? JSONDecoder().decode(TVMessage.self, from: data),
+                  m.kind == .remote, let action = m.name else { return }
+            MainActor.assumeIsolated {
+                self?.onRemote?(action)
+            }
+        }, closed: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.connection === c else { return }
+                self.dropConnection()
+            }
+        })
+    }
+
+    /// The TV went away (Feel TV closed, or off the network): sound back on the iPhone.
+    private func dropConnection() {
+        connection?.cancel()
+        connection = nil
+        connected = nil
+        pendingSound = false
+        if soundOnTV {
+            soundOnTV = false
+            onSoundBack?()
+        }
+    }
+
+    func send(_ m: TVMessage) {
+        guard let c = connection, connected != nil else { return }
+        // Sound messages only while the TV plays the sound; the screen copy always.
+        let sound: Set<TVMessage.Kind> = [.play, .pause, .seek, .loop, .volume, .load]
+        if sound.contains(m.kind) && !soundOnTV { return }
+        TVFrame.send(m, on: c)
+    }
+
+    func sendSong(_ url: URL, name: String) {
+        guard let c = connection, connected != nil, soundOnTV else { return }
+        TVFrame.sendFile(url, name: name, on: c)
+    }
+
+    // MARK: Notices
+
+    /// Mom's Room was picked in the AirPlay list while Feel TV is open on it: AirPlay uses Apple's
+    /// own player on the TV (Feel cannot take AirPlay back), so Feel says how to play on Feel TV.
+    func noticeAirPlayWhileFeelTVOpen() {
+        guard let tv = connected, !soundOnTV else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Feel TV is open on \(tv.displayName)"
+            content.body = "To play there with the light, tap Feel TV in the last card of Feel. AirPlay plays through Apple's own player instead."
+            content.sound = .default
+            try? await center.add(UNNotificationRequest(identifier: "feel.tv.airplay", content: content, trigger: nil))
+        }
+    }
+
+    // MARK: The reminder to open Feel TV
+
+    /// Sound was just sent to an AirPlay device. Five seconds later, if it went to an Apple TV
+    /// and Feel TV is not open on the network, a notification suggests opening (or installing)
+    /// it. The iPhone cannot tell "not installed" from "not open", so it says both.
+    func remindIfAppleTVWithoutFeelTV(outputIcon: @escaping () -> String) {
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            let onAirPlay = AVAudioRouteCheck.isAirPlay
+            let appleTVNearby = AirPlayDirectory.shared.devices.contains { $0.model.lowercased().hasPrefix("appletv") }
+            let notAppleTV: Set<String> = ["homepod.fill", "homepod.mini.fill", "homepod.2.fill", "homepod.mini.2.fill",
+                                           "homepod.and.homepodmini.fill", "hifispeaker.fill", "tv.fill",
+                                           "desktopcomputer", "laptopcomputer", "headphones", "iphone"]
+            guard onAirPlay, appleTVNearby, tvs.isEmpty, connected == nil, !notAppleTV.contains(outputIcon()) else { return }
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Feel on your Apple TV"
+            content.body = "Open Feel on your Apple TV to see the record and lights there. Not installed yet? Get Feel from the App Store on your Apple TV."
+            content.sound = .default
+            try? await center.add(UNNotificationRequest(identifier: "feel.tv.hint", content: content, trigger: nil))
+        }
+    }
+}
+
+import AVFoundation
+
+enum AVAudioRouteCheck {
+    static var isAirPlay: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+    }
+}
+
+/// Shows Feel's own notifications (the Feel TV hint) as banners even while Feel is open.
+final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationPresenter()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+}
