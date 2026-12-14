@@ -22,6 +22,11 @@ enum Guide {
     • Your iPhone taps on the beat while Feel is open. Turn this off, or turn on Calm lights, in the Settings app under Feel.
     • Skip moves the song back or ahead. The number between its arrows sets how far: tap it to choose 1 to 10 seconds.
 
+    ## Your goals
+
+    • Each goal has a page symbol. Tap it to write the goal's details; tap the page to change them, and the key above the keyboard puts the keyboard away.
+    • The tick marks a goal done. A completed goal and its details can be read, not changed.
+
     ## Speakers and TVs
 
     • The Playing on button in the last card shows where the song is playing. Tap it to choose a speaker, HomePod or Apple TV.

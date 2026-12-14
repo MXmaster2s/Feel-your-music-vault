@@ -98,6 +98,21 @@ final class PlayerModel {
         var date: Date
         /// Marked done with the current goal card's done button (nil or false: replaced by a new goal).
         var done: Bool? = nil
+        /// What was written about the goal while it was being worked on. Never changed again.
+        var details: String? = nil
+    }
+    /// What is written about each current goal (its details), by the goal's text. A goal that
+    /// is done takes its details with it to the past goals, where nothing can be changed.
+    var goalDetails: [String: String] = (UserDefaults.standard.dictionary(forKey: "feel.goalDetails") as? [String: String]) ?? [:] {
+        didSet { UserDefaults.standard.set(goalDetails, forKey: "feel.goalDetails") }
+    }
+    /// Short on purpose: a goal's details stay one small page.
+    static let detailLimit = 500
+    func setDetails(_ text: String, for goal: String) {
+        guard goals.contains(goal) else { return }
+        let t = String(text.prefix(Self.detailLimit))
+        let empty = t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if goalDetails[goal] != (empty ? nil : t) { goalDetails[goal] = empty ? nil : t }
     }
     var pastGoals: [PastGoal] = (UserDefaults.standard.data(forKey: "feel.pastGoals")
         .flatMap { try? JSONDecoder().decode([PastGoal].self, from: $0) }) ?? [] {
@@ -108,7 +123,8 @@ final class PlayerModel {
     func completeGoal(_ text: String) {
         guard let i = goals.firstIndex(of: text) else { return }
         goals.remove(at: i)
-        pastGoals.insert(PastGoal(text: text, date: Date(), done: true), at: 0)
+        let details = goalDetails.removeValue(forKey: text)
+        pastGoals.insert(PastGoal(text: text, date: Date(), done: true, details: details), at: 0)
         if pastGoals.count > 50 { pastGoals.removeLast(pastGoals.count - 50) }
     }
 

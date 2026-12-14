@@ -2077,22 +2077,39 @@ private struct BackFace: View {
     /// The two tips shown once a goal is set with Enter.
     @State private var showTips = false
     @FocusState private var editing: Bool
+    /// The current goal whose details fill the card (nil: the goals, or the lyrics).
+    @State private var detailGoal: String?
+    /// A completed goal whose details fill the card, to read only.
+    @State private var detailPast: PlayerModel.PastGoal?
+    @State private var detailDraft = ""
+    @FocusState private var writing: Bool
+    /// Where the keyboard starts on the screen, and where the details page ends: the page stops
+    /// above the keyboard, so the line being written is never under it.
+    @State private var keyboardTop: CGFloat = .infinity
+    @State private var detailBottom: CGFloat = 0
+    private var inDetail: Bool { detailGoal != nil || detailPast != nil }
     private var page: MirrorUI.BackPage { MirrorUI.shared.backPage }
     var body: some View {
         Card {
             VStack(spacing: 14) {
                 Group {
-                    if page == .goal { (Text("set your ") + Text("goal").italic()) }
+                    if inDetail { (Text(detailPast == nil ? "write the " : "read the ") + Text("details").italic()) }
+                    else if page == .goal { (Text("set your ") + Text("goal").italic()) }
                     else { (Text("hear the ") + Text("lyrics").italic()) }
                 }
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(Palette.ink)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
-                    pageButton.offset(x: -8)
+                    Group { if inDetail { detailBackButton } else { pageButton } }.offset(x: -8)
                 }
                 .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
                 .arrive()
+                if inDetail {
+                    detailPage
+                        .transition(.opacity)
+                        .arrive()
+                } else {
                 ScrollView {
                     if page == .goal {
                         VStack(alignment: .leading, spacing: 18) {
@@ -2114,6 +2131,8 @@ private struct BackFace: View {
                     return room > 0 ? ((g.contentOffset.y + g.contentInsets.top) / room * 100).rounded() / 100 : 0
                 } action: { _, f in MirrorUI.shared.noteScroll = min(max(f, 0), 1) }
                 .arrive()
+                }
+                if !inDetail {
                 HStack(spacing: 18) {
                     Button("Manage subscription") { manage = true }
                     // Every App Store subscription on this Apple Account, in the App Store app.
@@ -2122,16 +2141,32 @@ private struct BackFace: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Palette.soft)
                 .arrive()
+                }
             }
             .padding(Space.insideCard)
         }
         .buttonStyle(BeatButtonStyle(color: Palette.ink))
         .overlay(alignment: .topLeading) { if showTips { tips } }
         .contentShape(Rectangle())
-        // A tap outside the field turns the card back (and puts the keyboard away).
-        .onTapGesture { showTips = false; if editing { save() } else { flip() } }
+        // A tap outside the field turns the card back (and puts the keyboard away). On a goal's
+        // details a tap anywhere brings the keyboard up; a completed goal's details only read.
+        .onTapGesture {
+            showTips = false
+            if detailGoal != nil { writing = true }
+            else if detailPast != nil { return }
+            else if editing { save() } else { flip() }
+        }
         // Works over the scrolling text too.
-        .gesture(SideSwipe(onSwipe: { save(); flip() }))
+        .gesture(SideSwipe(onSwipe: { writing = false; save(); flip() }))
+        // The card turned back to the player: next time it opens on "set your goal".
+        .onChange(of: MirrorUI.shared.flipped) {
+            guard !MirrorUI.shared.flipped, inDetail else { return }
+            writing = false
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if !MirrorUI.shared.flipped { detailGoal = nil; detailPast = nil }
+            }
+        }
         .manageSubscriptionsSheet(isPresented: $manage)
         .accessibilityAction(named: "Show player", flip)
         // The song came round to its end: back to the goal.
@@ -2167,6 +2202,130 @@ private struct BackFace: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(page == .goal ? "Hear the lyrics" : "Set your goal")
+    }
+
+    // MARK: A goal's details
+
+    /// Top left, on a goal's details: back to the goals.
+    private var detailBackButton: some View {
+        Button { closeDetail() } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Back to your goals")
+    }
+
+    /// A current goal's page: the first time the keyboard comes up to write; after that the
+    /// details are shown, and a tap on the card brings the keyboard back.
+    private func openDetail(_ g: String) {
+        save()
+        showTips = false
+        detailDraft = model.goalDetails[g] ?? ""
+        withAnimation(.easeInOut(duration: 0.3)) { detailPast = nil; detailGoal = g }
+        if detailDraft.isEmpty {
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if detailGoal == g { writing = true }
+            }
+        }
+    }
+
+    /// A completed goal's page: to read, never to change.
+    private func openPast(_ g: PlayerModel.PastGoal) {
+        save()
+        showTips = false
+        withAnimation(.easeInOut(duration: 0.3)) { detailGoal = nil; detailPast = g }
+    }
+
+    private func closeDetail() {
+        writing = false
+        withAnimation(.easeInOut(duration: 0.3)) { detailGoal = nil; detailPast = nil }
+    }
+
+    /// The goal on top, its details filling the rest of the card.
+    @ViewBuilder private var detailPage: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(detailGoal ?? detailPast?.text ?? "")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(detailPast == nil ? Palette.ink : Palette.soft)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 5)
+            if let past = detailPast {
+                Label("Done \(past.date.formatted(date: .abbreviated, time: .shortened)). A completed goal can't be changed.",
+                      systemImage: "checkmark")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.soft)
+                    .padding(.horizontal, 5)
+                ScrollView {
+                    Text(past.details ?? "")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Palette.ink)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 5)
+                        .padding(.top, 8)
+                }
+            } else if let goal = detailGoal {
+                TextEditor(text: $detailDraft)
+                    .font(.system(size: 17))
+                    .foregroundStyle(Palette.ink)
+                    .scrollContentBackground(.hidden)
+                    .focused($writing)
+                    .scrollDismissesKeyboard(.interactively)
+                    .overlay(alignment: .topLeading) {
+                        if detailDraft.isEmpty {
+                            Text("Write the details of this goal.")
+                                .font(.system(size: 17))
+                                .foregroundStyle(Palette.soft.opacity(0.7))
+                                .padding(.horizontal, 5)
+                                .padding(.top, 8)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .onChange(of: detailDraft) {
+                        if detailDraft.count > PlayerModel.detailLimit {
+                            detailDraft = String(detailDraft.prefix(PlayerModel.detailLimit))
+                        }
+                        model.setDetails(detailDraft, for: goal)
+                    }
+                    .accessibilityLabel("Details of your goal")
+                    .toolbar {
+                        // The key above the keyboard that puts it away, once the details are written.
+                        ToolbarItemGroup(placement: .keyboard) {
+                            Spacer()
+                            Button { writing = false } label: {
+                                Image(systemName: "keyboard.chevron.compact.down")
+                            }
+                            .buttonStyle(.automatic)
+                            .accessibilityLabel("Hide keyboard")
+                        }
+                    }
+                Text("\(detailDraft.count)/\(PlayerModel.detailLimit)")
+                    .monospacedDigit()
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.soft)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 5)
+                    .accessibilityLabel("\(detailDraft.count) of \(PlayerModel.detailLimit) characters")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.bottom, max(0, detailBottom - keyboardTop + 8))
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { detailBottom = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            withAnimation(.easeOut(duration: 0.25)) { keyboardTop = end.minY }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.25)) { keyboardTop = .infinity }
+        }
     }
 
     static let examples = [
@@ -2331,16 +2490,27 @@ private struct BackFace: View {
                 .foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) { model.completeGoal(g) }
-            } label: {
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(Palette.ink)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                // The goal's page: its details. A page with lines once something is written.
+                Button { openDetail(g) } label: {
+                    Image(systemName: model.goalDetails[g] == nil ? "doc" : "doc.text")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(model.goalDetails[g] == nil ? "Write details for goal: \(g)" : "Details of goal: \(g)")
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { model.completeGoal(g) }
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Mark goal as done: \(g)")
             }
-            .accessibilityLabel("Mark goal as done: \(g)")
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
@@ -2375,6 +2545,18 @@ private struct BackFace: View {
                                 .foregroundStyle(Palette.soft.opacity(0.7))
                         }
                         Spacer(minLength: 0)
+                        if let d = g.details, !d.isEmpty {
+                            // The details written while the goal was current: to read only.
+                            Button { openPast(g) } label: {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(Palette.soft)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Read the details of past goal: \(g.text)")
+                        }
                         Button {
                             withAnimation(.easeInOut(duration: 0.25)) { model.removePastGoal(g) }
                         } label: {
