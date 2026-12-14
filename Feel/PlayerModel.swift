@@ -54,6 +54,7 @@ final class PlayerModel {
     var loop = false {
         didSet {
             guard loop != oldValue else { return }
+            syncLoopQueue()
             updateLive()
             FeelTVLink.shared.send(TVMessage(kind: .loop, loop: loop))
         }
@@ -146,7 +147,10 @@ final class PlayerModel {
         loop = !goal.isEmpty
         // Long-form audio: the route AirPlay 2 devices (Apple TV, HomePod) are offered on.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
-        let p = AVPlayer()
+        // A queue player, so a song on loop starts again with no gap: a copy of it waits in the
+        // queue and follows the last sample at once (see syncLoopQueue).
+        let p = AVQueuePlayer()
+        p.actionAtItemEnd = .pause
         p.volume = 1
         // Sound only, sent as AirPlay audio: an Apple TV then shows its music screen with Feel's
         // picture and song, instead of an empty video player (a black screen).
@@ -543,15 +547,27 @@ final class PlayerModel {
         if let old = playFile { try? FileManager.default.removeItem(at: old) }
         playFile = file
         let item = AVPlayerItem(url: file)
-        let p = player ?? AVPlayer()
-        p.replaceCurrentItem(with: item)
+        let p = player ?? AVQueuePlayer()
+        if let q = p as? AVQueuePlayer {
+            q.removeAllItems()
+            q.insert(item, after: nil)
+        } else {
+            p.replaceCurrentItem(with: item)
+        }
         player = p
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        // Any copy of this song ending (the first play or a looped copy).
         endObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reachedEnd() }
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let ended = note.object as? AVPlayerItem
+            let url = (ended?.asset as? AVURLAsset)?.url
+            MainActor.assumeIsolated {
+                guard let self, url != nil, url == self.playFile else { return }
+                self.reachedEnd(ended: ended)
+            }
         }
+        syncLoopQueue()
         analyse(file: file)
         trackName = url.lastPathComponent
         FeelTVLink.shared.sendSong(file, name: url.lastPathComponent)
@@ -571,9 +587,17 @@ final class PlayerModel {
     }
 
     /// The song ended: start again when looping, otherwise stop at its beginning (as before).
-    private func reachedEnd() {
+    private func reachedEnd(ended: AVPlayerItem? = nil) {
         guard let p = player else { return }
         loopsCompleted += 1
+        // On loop the queued copy already took over without a gap; queue the next one.
+        if loop, let q = p as? AVQueuePlayer, q.items().contains(where: { $0 !== ended }) {
+            syncLoopQueue()
+            return
+        }
+        if let q = p as? AVQueuePlayer, q.currentItem == nil, let f = playFile {
+            q.insert(AVPlayerItem(url: f), after: nil)
+        }
         p.seek(to: .zero)
         if loop {
             p.play()
@@ -581,6 +605,24 @@ final class PlayerModel {
             p.pause()
             isPlaying = false
             current = 0
+        }
+    }
+
+    /// On loop, one copy of the song waits after the playing one, so the queue moves on to it
+    /// at the last sample (gapless; a song made to loop, like Rohit's songs, never pauses).
+    /// Off loop, the queue holds only the playing song and stops at its end as before.
+    private func syncLoopQueue() {
+        guard let q = player as? AVQueuePlayer, let file = playFile, let cur = q.currentItem else { return }
+        q.actionAtItemEnd = loop ? .advance : .pause
+        let later = q.items().filter { $0 !== cur }
+        if loop {
+            if later.isEmpty {
+                let copy = AVPlayerItem(url: file)
+                copy.externalMetadata = cur.externalMetadata
+                q.insert(copy, after: cur)
+            }
+        } else {
+            later.forEach { q.remove($0) }
         }
     }
 
@@ -714,6 +756,7 @@ final class PlayerModel {
         let now = CACurrentMediaTime()
         let playing = running
         if let p = player { current = Self.seconds(p.currentTime()) }
+        if loop { syncLoopQueue() }
         // Stopped at the song's end (also after a seek to the very end, which AVPlayer does not
         // report as an end): loop or stop as at the end.
         if !playing && isPlaying {

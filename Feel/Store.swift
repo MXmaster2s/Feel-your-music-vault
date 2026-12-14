@@ -18,7 +18,7 @@ final class Store {
         let id: String
         let title: String
         /// The file inside the app, or nil when this build does not carry it.
-        var url: URL? { Bundle.main.url(forResource: title, withExtension: "mp3", subdirectory: "Originals") }
+        var url: URL? { Bundle.main.url(forResource: title, withExtension: "m4a", subdirectory: "Originals") }
     }
     static let originals: [Original] = [
         .init(id: "fyi.roh.feel.song.sunlight_through_the_trees", title: "Sunlight Through the Trees"),
