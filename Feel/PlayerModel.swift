@@ -443,7 +443,7 @@ final class PlayerModel {
             .filter { ["md", "markdown"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         folderTracks = files
-            .filter { $0.pathExtension.lowercased() == "mp3" }
+            .filter { ["mp3", "wav"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 

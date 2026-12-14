@@ -8,8 +8,8 @@ enum Guide {
 
     ## Your music folder
 
-    • Tap the folder button in the last card and choose a folder of MP3 files.
-    • Put a note next to a song as a .md file with the same name, for example song.md for song.mp3. It appears here while the song plays.
+    • Tap the folder button in the last card and choose a folder of MP3 or WAV files.
+    • Put a note next to a song as a .md file with the same name, for example song.md for song.mp3 or song.wav. It appears here while the song plays.
     • Pick an MP3 file opens a searchable list of the folder's songs. Tap one to play it.
 
     ## Playing

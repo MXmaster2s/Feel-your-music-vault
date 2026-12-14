@@ -2,11 +2,11 @@
 
 **An Obsidian for your personal .MP3 music vault.**
 
-If you use Obsidian, you already know how Feel thinks. Obsidian takes a folder of Markdown files on your own device and turns it into a place to think. Feel takes a folder of MP3 files on your own device, with a Markdown note beside each song, and turns it into a place to listen.
+If you use Obsidian, you already know how Feel thinks. Obsidian takes a folder of Markdown files on your own device and turns it into a place to think. Feel takes a folder of MP3 (and WAV) files on your own device, with a Markdown note beside each song, and turns it into a place to listen.
 
 | In Obsidian | In Feel |
 |---|---|
-| A vault is a plain folder you pick. | A music vault is a plain folder of `.mp3` files you pick in Files. Feel remembers it. |
+| A vault is a plain folder you pick. | A music vault is a plain folder of `.mp3` and `.wav` files you pick in Files. Feel remembers it. |
 | Notes are `.md` files you own. | Each song's note is an `.md` file with the same name: `song.md` sits beside `song.mp3`. |
 | Local first: no upload, no account, no lock-in. | The same. Songs and notes never leave your device, and they stay plain files any other app can open. |
 | Sync is your choice (iCloud Drive and others). | Put the vault in iCloud Drive and Feel reads it there, downloading each file when it is opened. |

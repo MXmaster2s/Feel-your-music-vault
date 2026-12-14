@@ -10,7 +10,7 @@ enum FilePicker {
     private static var keep: Delegate?
 
     static func present(folder: Bool, start: URL?, pick: @escaping (URL) -> Void) {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: folder ? [.folder] : [.mp3])
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: folder ? [.folder] : [.mp3, .wav])
         picker.allowsMultipleSelection = false
         picker.directoryURL = start
         let delegate = Delegate(pick: pick)
