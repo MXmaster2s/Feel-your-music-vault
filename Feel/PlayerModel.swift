@@ -68,7 +68,7 @@ final class PlayerModel {
         volumeFromSystem = false
     }
     var hasLoaded = false
-    /// The audio files of the opened folder, listed by the "Open file" button.
+    /// The audio files of the opened folder, listed by the "Pick an MP3 file" button.
     var folderTracks: [URL] = [] { didSet { if folderTracks.isEmpty != oldValue.isEmpty { updateLive() } } }
     var currentTrack: URL?
     /// Where the sound is going right now (iPhone speaker, AirPods, a Bluetooth speaker…).

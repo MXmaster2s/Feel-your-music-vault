@@ -214,12 +214,7 @@ struct ContentView: View {
                 try? await Task.sleep(for: .milliseconds(400))
                 switch url.host {
                 case "folder":
-                    if model.folderTracks.isEmpty {
-                        openPicker(true)
-                    } else {
-                        model.refreshVault()
-                        FilePicker.whenFree { searchingSongs = true }
-                    }
+                    openPicker(true)
                 case "mp3":
                     if model.folderTracks.isEmpty {
                         openPicker(false)
@@ -335,11 +330,9 @@ private struct FrontFace: View {
     @State private var openedByGear = false
     @Environment(\.screenCorner) private var screen
     /// The bottom card's buttons are all dark except the one tapped last, which is white.
-    /// Every launch starts on the folder / "Open file" button.
+    /// Every launch starts on the folder button.
     private enum BottomButton { case folder, mp3 }
     @State private var lastTapped: BottomButton = .folder
-    /// After the song list has been used once, the folder button opens the picker directly.
-    @State private var usedFileList = false
     /// Display card opened 33% taller with the frequency grid; the bottom card is closed meanwhile.
     @State private var showFreq = false
     @State private var displayBase: CGFloat = 0
@@ -640,54 +633,23 @@ private struct FrontFace: View {
         }
     }
 
-    /// "Open folder" until a folder is open; then "Open file", a list of that folder's songs.
-    @ViewBuilder private var folderItem: some View {
-        let pill = Image(systemName: model.folderTracks.isEmpty ? "folder.fill"
-                         : (usedFileList ? "folder.badge.plus" : "doc.fill"))
-            .font(.system(size: 15))
-            .foregroundStyle(lastTapped == .folder ? Color.black : Palette.panInk)
-            .frame(width: itemWidth, height: 32)
-            .background(lastTapped == .folder ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
-            .overlay(screenRounded(screen, inset: Inset.button).stroke(lastTapped == .folder ? Palette.panInk : Palette.btnOff))
-        VStack(spacing: 8) {
-            if model.folderTracks.isEmpty {
-                Button { lastTapped = .folder; pick(true) } label: { pill }
-                    .accessibilityLabel("Open folder")
-                if folderExpanded { caption("Open folder") }
-            } else if usedFileList {
-                Button { lastTapped = .folder; pick(true) } label: { pill }
-                    .accessibilityLabel("Pick another folder")
-                if folderExpanded { caption("Pick another folder") }
-            } else {
-                Menu {
-                    Button("Open another folder", systemImage: "folder.badge.plus") {
-                        usedFileList = true
-                        // The file picker is asked for only after the menu has closed: asked while
-                        // it is still closing, iOS drops the request and a second tap was needed.
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(450))
-                            pick(true)
-                        }
-                    }
-                    Divider()
-                    ForEach(model.folderTracks, id: \.self) { track in
-                        Button { usedFileList = true; model.openTrack(track, play: true) } label: {
-                            if track == model.currentTrack {
-                                Label(track.lastPathComponent, systemImage: "checkmark")
-                            } else {
-                                Text(track.lastPathComponent)
-                            }
-                        }
-                    }
-                } label: { pill }
-                .menuOrder(.fixed)
-                .simultaneousGesture(TapGesture().onEnded {
-                    lastTapped = .folder
-                    model.refreshVault()
-                })
-                .accessibilityLabel("Open file")
-                if folderExpanded { caption("Open file") }
+    /// Picks the music folder: "Open folder" until one is open, then "Pick another folder".
+    /// The folder's songs are listed by "Pick an MP3 file" beside it, so this button never
+    /// lists them.
+    private var folderItem: some View {
+        let open = !model.folderTracks.isEmpty
+        let label = open ? "Pick another folder" : "Open folder"
+        return VStack(spacing: 8) {
+            Button { lastTapped = .folder; pick(true) } label: {
+                Image(systemName: open ? "folder.badge.plus" : "folder.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(lastTapped == .folder ? Color.black : Palette.panInk)
+                    .frame(width: itemWidth, height: 32)
+                    .background(lastTapped == .folder ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+                    .overlay(screenRounded(screen, inset: Inset.button).stroke(lastTapped == .folder ? Palette.panInk : Palette.btnOff))
             }
+            .accessibilityLabel(label)
+            if folderExpanded { caption(label) }
         }
     }
 }

@@ -113,15 +113,15 @@ struct VolumeRow: View {
     }
 }
 
-/// The app's last card: Open file, Pick an MP3 file and Bluetooth, as icons only, plus the button
+/// The app's last card: the folder button, Pick an MP3 file and Bluetooth, as icons only, plus the button
 /// that takes Feel out of the Dynamic Island.
 struct ButtonRow: View {
     var state: FeelState
     var showClose = true
     var body: some View {
         HStack(spacing: 10) {
-            Link(destination: FeelLink.folder) { pill(Image(systemName: state.hasFolder ? "doc.fill" : "folder.fill")) }
-                .accessibilityLabel(state.hasFolder ? "Open file" : "Open folder")
+            Link(destination: FeelLink.folder) { pill(Image(systemName: state.hasFolder ? "folder.badge.plus" : "folder.fill")) }
+                .accessibilityLabel(state.hasFolder ? "Pick another folder" : "Open folder")
             Link(destination: FeelLink.mp3) { pill(Image(systemName: "music.note")) }
                 .accessibilityLabel("Pick an MP3 file")
             Link(destination: FeelLink.bluetooth) {
