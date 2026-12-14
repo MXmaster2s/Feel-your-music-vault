@@ -52,7 +52,8 @@ struct TVView: View {
             model.glow += 1
         }
         // The Apple TV remote: Play/Pause or a click plays and pauses, left and right move 10
-        // seconds, up and down turn the card over, a long click turns loop on or off.
+        // seconds, up and down turn the card over (on the note side they scroll it; up at the top
+        // turns it back), a long click turns loop on or off.
         .focusable()
         .focusEffectDisabled()
         .onPlayPauseCommand { model.remote("toggle") }
@@ -62,7 +63,8 @@ struct TVView: View {
             switch direction {
             case .left: model.remote("back")
             case .right: model.remote("forward")
-            default: model.remote("flip")
+            case .down: model.move(down: true)
+            default: model.move(down: false)
             }
         }
     }
@@ -191,7 +193,7 @@ struct TVMirror: View {
                         TVHint(text: "Press Play/Pause on this remote, or play a song in Feel on your iPhone.")
                             .padding(.bottom, 30)
                     } else if m.onAirPlay == false {
-                        TVHint(text: "Playing on your iPhone. To hear it here, tap Feel TV in Feel and choose this Apple TV.")
+                        TVHint(text: "Playing on your iPhone. To hear it here, tap the device button in Feel and choose this Apple TV.")
                             .padding(.bottom, 30)
                     }
                 } else if ctx.date.timeIntervalSince(model.lastHeard) > 4 && !model.isPlaying {
@@ -317,6 +319,7 @@ struct TVGrid: View {
 /// The note side: "hear the lyrics" and the note, its words lighting up as on the iPhone.
 struct TVNoteSide: View {
     var model: TVModel
+    @State private var position = ScrollPosition(edge: .top)
 
     private struct Line: Identifiable {
         let id: Int
@@ -348,25 +351,29 @@ struct TVNoteSide: View {
                 .font(.system(size: 52, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(all) { line in
-                            line.words.enumerated().reduce(Text("")) { acc, item in
-                                let on = lit.map { line.before + item.offset < $0 } ?? true
-                                return acc + Text(item.offset == 0 ? item.element : " " + item.element)
-                                    .foregroundColor(on ? .white : Color(white: 0.32))
-                            }
-                            .font(.system(size: line.heading ? 44 : 36, weight: line.heading ? .bold : .regular))
-                            .id(line.id)
+            // Scrolled from the iPhone (it follows the iPhone's place) and by the remote.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(all) { line in
+                        line.words.enumerated().reduce(Text("")) { acc, item in
+                            let on = lit.map { line.before + item.offset < $0 } ?? true
+                            return acc + Text(item.offset == 0 ? item.element : " " + item.element)
+                                .foregroundColor(on ? .white : Color(white: 0.32))
                         }
+                        .font(.system(size: line.heading ? 44 : 36, weight: line.heading ? .bold : .regular))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: lit) {
-                    guard let n = lit, let line = all.last(where: { $0.before <= n }) else { return }
-                    withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(line.id, anchor: .center) }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Room under the last line, so the hint at the bottom never covers it.
+            .contentMargins(.bottom, 90, for: .scrollContent)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.contentSize.height - $0.containerSize.height) } action: { _, h in
+                model.noteMax = h
+                position.scrollTo(y: model.noteScroll * h)
+            }
+            .onChange(of: model.noteScroll) {
+                withAnimation(.easeInOut(duration: 0.35)) { position.scrollTo(y: model.noteScroll * model.noteMax) }
             }
         }
     }
@@ -415,10 +422,10 @@ struct TVInstructions: View {
     }
     private var steps: [String] {
         connected
-            ? ["In Feel on your iPhone, tap Feel TV in the last card and choose this Apple TV.",
+            ? ["In Feel on your iPhone, tap the device button in the last card and choose this Apple TV.",
                "Play a song in Feel, or press Play/Pause on this remote."]
             : ["Open Feel on your iPhone, on the same Wi-Fi as this Apple TV.",
-               "Tap Feel TV in the last card and choose this Apple TV.",
+               "Tap the device button in Feel's last card and choose this Apple TV.",
                "Play a song."]
     }
 }

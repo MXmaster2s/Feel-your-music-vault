@@ -13,6 +13,11 @@ final class TVModel {
     var track = ""
     var isPlaying = false
     /// Goes up each time the light from the iPhone arrives: the screen glows.
+    /// How far the note side is scrolled: 0 top, 1 bottom. The iPhone's scrolling and the
+    /// remote's up and down both move it.
+    var noteScroll: Double = 0
+    /// The note side's scrollable height in points, set by the view; the remote steps by it.
+    @ObservationIgnored var noteMax: CGFloat = 0
     var glow = 0 { didSet { lastGlow = Date() } }
     @ObservationIgnored private var lastGlow = Date.distantPast
     /// The fresh-start light plays 2 s after launch; no second light right on top of it.
@@ -67,6 +72,7 @@ final class TVModel {
     @ObservationIgnored private var beatLen: TimeInterval = 0.5
 
     init() {
+        UIApplication.shared.isIdleTimerDisabled = true
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         start()
         // "Still here", every 2 seconds: the iPhone notices a link tvOS killed in the background
@@ -100,6 +106,7 @@ final class TVModel {
     /// Back in front after AirPlay, the Home Screen or sleep: listen again if tvOS closed the
     /// listener, and forget a screen copy that is no longer coming.
     func becameActive() {
+        updateIdle()
         if listener?.state != .ready { start() }
         if let c = connection, c.state != .ready {
             c.cancel()
@@ -111,6 +118,15 @@ final class TVModel {
 
     /// A press on the Apple TV remote goes to the iPhone, which stays in charge of the song, so
     /// both screens change together.
+    /// Up and down on the remote: on the note side they scroll the note (up at the top turns the
+    /// card back); on the player side they turn the card over.
+    func move(down: Bool) {
+        guard mirror?.flipped == true, noteMax > 0 else { remote("flip"); return }
+        if !down && noteScroll <= 0.001 { remote("flip"); return }
+        let step = 320 / noteMax
+        noteScroll = min(max(noteScroll + (down ? step : -step), 0), 1)
+    }
+
     func remote(_ action: String) {
         guard let c = connection, phoneConnected else { return }
         TVFrame.send(TVMessage(kind: .remote, name: action), on: c)
@@ -192,10 +208,12 @@ final class TVModel {
                Date().timeIntervalSince(lastGlow) > 2, Date().timeIntervalSince(startedAt) > 2.5 {
                 glow += 1
             }
+            if let s = m.mirror?.noteScroll, s != mirror?.noteScroll { noteScroll = s }
             mirror = m.mirror
             mirrorAt = Date()
             if let lights = m.mirror?.lit { lit = lights }
         case .note:
+            if (m.text ?? "") != note { noteScroll = 0 }
             note = m.text ?? ""
         case .grid:
             grid = m.grid ?? []
@@ -305,9 +323,9 @@ final class TVModel {
         updateIdle()
     }
 
-    /// The TV stays awake while a song plays.
+    /// The Apple TV never dims or sleeps while Feel TV is open, playing or not.
     private func updateIdle() {
-        UIApplication.shared.isIdleTimerDisabled = isPlaying
+        UIApplication.shared.isIdleTimerDisabled = true
     }
 
     // MARK: Lights on the beat

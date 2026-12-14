@@ -389,10 +389,11 @@ final class PlayerModel {
         }
     }
 
-    /// The .md with the same name as the song; the first .md when none has that name.
+    /// The .md with the same name as the song; none when no note has that name, so the back of
+    /// the card shows how to use Feel instead of another song's note.
     nonisolated static func note(for track: URL, in notes: [URL]) -> URL? {
         let name = track.deletingPathExtension().lastPathComponent.lowercased()
-        return notes.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name } ?? notes.first
+        return notes.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name }
     }
 
     // MARK: Music Vault (a folder picked once, remembered with a bookmark)

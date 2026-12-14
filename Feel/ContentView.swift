@@ -102,7 +102,7 @@ struct ContentView: View {
     @State private var browseAfterSearch = false
     /// Goes up when the Live Activity's Bluetooth button opens the app: shows the device list.
     @State private var routeRequest = 0
-    /// Where the device button (marked Feel TV) is; the AirPlay light starts there.
+    /// Where the "Playing on" button is; the AirPlay light starts there.
     @State private var routeFrame: CGRect = .zero
     @Environment(\.scenePhase) private var scenePhase
     /// The parts fly in once per launch, after the intro.
@@ -521,8 +521,9 @@ private struct FrontFace: View {
     }
 
     /// Opens at 3x (46 → 138 pt) with labels; shrinks once a folder or file is chosen.
-    /// Tapping the card's empty space grows or shrinks it. The device button (captioned Feel TV)
-    /// opens the system list of AirPlay and Bluetooth devices.
+    /// Tapping the card's empty space grows or shrinks it. The "Playing on" button opens the
+    /// system list of AirPlay and Bluetooth devices; a Feel TV button appears under it while
+    /// Feel TV is open.
     private var folder: some View {
         HStack(alignment: .top, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
@@ -681,9 +682,9 @@ private struct FrontFace: View {
     }
 }
 
-/// The last button, captioned Feel TV: the device playing now. Tapping it opens the system list
-/// of Bluetooth and AirPlay devices (choose the Apple TV to hear Feel there), which is the only
-/// way iOS lets an app change the output.
+/// The last button, captioned Playing on: the device playing now. Tapping it opens the system
+/// list of Bluetooth and AirPlay devices, which is the only way iOS lets an app change the
+/// output. Below it, a Feel TV button while Feel TV is open on an Apple TV opens the same list.
 private struct RoutePanel: View {
     var name: String
     var icon: String
@@ -710,7 +711,7 @@ private struct RoutePanel: View {
                 .background(Palette.panInk, in: screenRounded(screen, inset: Inset.button))
             }
             .background(RoutePicker(trigger: trigger).frame(width: 1, height: 1).opacity(0.02))
-            .accessibilityLabel("Feel TV. Playing on \(name). Choose device")
+            .accessibilityLabel("Playing on \(name). Choose device")
             .task(id: autoOpen) {
                 guard autoOpen else { return }
                 try? await Task.sleep(for: .milliseconds(600))
@@ -719,10 +720,27 @@ private struct RoutePanel: View {
             }
             if expanded {
                 // Same size, weight, colour and line as the captions beside it.
-                Text("Feel TV")
+                Text("Playing on")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.panDim)
                     .accessibilityHidden(true)
+                // Only while Feel knows Feel TV is open on an Apple TV: opens the same device
+                // list, where that Apple TV is chosen.
+                if !FeelTVLink.shared.tvs.isEmpty || FeelTVLink.shared.connected != nil {
+                    Button { trigger.show() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "appletv.fill").font(.system(size: 12))
+                            Text("Feel TV").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        }
+                        .foregroundStyle(Palette.panInk)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .frame(maxWidth: .infinity)
+                        .background(Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
+                    }
+                    .accessibilityLabel("Feel TV is open on \(FeelTVLink.shared.connected?.displayName ?? "your Apple TV"). Choose it as the device")
+                    .transition(.opacity)
+                }
             }
         }
     }
@@ -1482,6 +1500,10 @@ private struct BackFace: View {
                         .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
+                .onScrollGeometryChange(for: Double.self) { g in
+                    let room = g.contentSize.height - g.containerSize.height
+                    return room > 0 ? ((g.contentOffset.y + g.contentInsets.top) / room * 100).rounded() / 100 : 0
+                } action: { _, f in MirrorUI.shared.noteScroll = min(max(f, 0), 1) }
                 .arrive()
                 HStack(spacing: 18) {
                     Button("Manage subscription") { manage = true }
@@ -1523,6 +1545,8 @@ final class MirrorUI {
     static let shared = MirrorUI()
     var flipped = false
     var showFreq = false
+    /// How far the note side is scrolled (0 top, 1 bottom, in steps of 0.01); Feel TV follows.
+    var noteScroll: Double = 0
     /// Goes up when the Apple TV remote asks to turn the card over.
     var flipRequests = 0
 }
@@ -1539,7 +1563,7 @@ private struct MirrorSender: ViewModifier {
                     duration: model.duration, loop: model.loop, lit: model.lit, volume: model.volume,
                     flipped: MirrorUI.shared.flipped, litWords: model.litWords,
                     showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV,
-                    onAirPlay: AVAudioRouteCheck.isAirPlay)
+                    onAirPlay: AVAudioRouteCheck.isAirPlay, noteScroll: MirrorUI.shared.noteScroll)
     }
 
     static func sendAll(_ model: PlayerModel) {
