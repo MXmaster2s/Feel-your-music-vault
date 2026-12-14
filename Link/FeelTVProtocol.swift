@@ -12,7 +12,8 @@ enum FeelTVService {
 
 struct TVMessage: Codable {
     enum Kind: String, Codable {
-        /// Feel TV → iPhone, once connected: the TV's name.
+        /// Feel TV → iPhone, once connected: the TV's name. iPhone → TV, once connected: its
+        /// name, and `text` "iphone" on a real iPhone or "simulator" in the simulator.
         case hello
         /// iPhone → TV: the light from the iPhone arrives; the TV glows.
         case glow

@@ -22,6 +22,10 @@ final class TVModel {
     @ObservationIgnored private var lastGlow = Date.distantPast
     /// The fresh-start light plays 2 s after launch; no second light right on top of it.
     @ObservationIgnored private let startedAt = Date()
+    /// The linked phone said it is a real iPhone (not the simulator).
+    @ObservationIgnored private var phoneIsReal = false
+    /// The first song's light has played; it plays once per fresh start.
+    @ObservationIgnored private var songLightPlayed = false
     /// Seconds into the song, for the turning record.
     var current: TimeInterval = 0
     /// The three rows of lights, as in the iPhone's Volume card.
@@ -133,6 +137,16 @@ final class TVModel {
     }
 
     private func accept(_ c: NWConnection) {
+        // One iPhone at a time: while a real iPhone is linked and still talking (heard in the
+        // last 5 seconds), any other is turned away. A simulator, or an older Feel that does not
+        // say what it is, gives way to the newcomer. Two phones taking turns made the screen
+        // jump between them every second or two.
+        if let current = connection, current.state == .ready, phoneIsReal,
+           Date().timeIntervalSince(lastHeard) < 5 {
+            c.cancel()
+            return
+        }
+        phoneIsReal = false
         connection?.cancel()
         connection = c
         c.stateUpdateHandler = { [weak self] state in
@@ -201,11 +215,13 @@ final class TVModel {
             soundSession = false
             stop()
         case .mirror:
-            // Music starts on the iPhone (a new song, or play after a pause): the light plays
-            // here first. AirPlay brings the sound a second or two later, so the light leads it.
-            if let new = m.mirror, new.isPlaying, !soundSession,
-               mirror == nil || mirror?.isPlaying == false || mirror?.track != new.track,
+            // The first song from the iPhone: the light plays here once (AirPlay brings the sound
+            // a second or two later, so the light leads it). Never again until Feel TV is opened
+            // fresh: over AirPlay the iPhone's play state flickers while it buffers, which made
+            // the light repeat every second or two.
+            if !songLightPlayed, let new = m.mirror, new.isPlaying, !soundSession,
                Date().timeIntervalSince(lastGlow) > 2, Date().timeIntervalSince(startedAt) > 2.5 {
+                songLightPlayed = true
                 glow += 1
             }
             if let s = m.mirror?.noteScroll, s != mirror?.noteScroll { noteScroll = s }
@@ -217,7 +233,9 @@ final class TVModel {
             note = m.text ?? ""
         case .grid:
             grid = m.grid ?? []
-        case .hello, .remote:
+        case .hello:
+            phoneIsReal = m.text == "iphone"
+        case .remote:
             break
         }
     }

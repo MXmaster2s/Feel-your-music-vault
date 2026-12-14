@@ -68,12 +68,22 @@ func screenRounded(_ screen: CGFloat, inset: CGFloat) -> RoundedRectangle {
     RoundedRectangle(cornerRadius: max(screen - inset, 6), style: .continuous)
 }
 
-/// How far the cards (14 pt from the screen's sides), their panels (10 pt further in) and the
-/// panels' buttons sit from the screen's edge.
+/// How far the cards (10 pt from the screen's sides) and their panels (24 pt further in) sit
+/// from the screen's edge (owner's spacing, 14 Dec 2026). Corners follow the screen's corner
+/// minus that distance. Buttons keep their rounded-pill shape (radius from 31 pt).
 enum Inset {
-    static let card: CGFloat = 14
-    static let panel: CGFloat = 24
+    static let card: CGFloat = 10
+    static let panel: CGFloat = 34
     static let button: CGFloat = 31
+}
+
+/// The owner's spacing inside the cards: card edge to panels, between panels, and panel edge
+/// to its content.
+enum Space {
+    static let insideCard: CGFloat = 24
+    static let betweenPanels: CGFloat = 18
+    static let panelSides: CGFloat = 15
+    static let panelTopBottom: CGFloat = 12
 }
 
 /// A sideways swipe: mostly horizontal and long enough to mean it.
@@ -131,7 +141,7 @@ struct ContentView: View {
                     .allowsHitTesting(flipped)
             }
             .animation(.spring(duration: 0.6), value: flipped)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Inset.card)
             .padding(.vertical, 8)
 
             if let row = lightsRow {
@@ -291,13 +301,13 @@ private struct Card<Content: View>: View {
 /// A black, rounded panel. Taps on it never flip the card.
 private struct Panel<Content: View>: View {
     @Environment(\.screenCorner) private var screen
-    var padding: CGFloat = 12
+    var padding: CGFloat = Space.panelSides
     var onTap: () -> Void = {}
     @ViewBuilder var content: Content
     var body: some View {
         content
             .padding(.horizontal, padding)
-            .padding(.vertical, 8)
+            .padding(.vertical, Space.panelTopBottom)
             .frame(maxWidth: .infinity)
             .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
             .contentShape(Rectangle())
@@ -340,7 +350,7 @@ private struct FrontFace: View {
 
     var body: some View {
         Card {
-            VStack(spacing: 8) {
+            VStack(spacing: Space.betweenPanels) {
                 Text("Feel")
                     .font(.system(size: 24, weight: .bold))
                     .italic()
@@ -356,7 +366,7 @@ private struct FrontFace: View {
                 lightsAndVolume.arrive()
                 folder.arrive()
             }
-            .padding(10)
+            .padding(Space.insideCard)
         }
         .contentShape(Rectangle())
         .onTapGesture { if showFreq { resetLayout() } else { flip() } }
@@ -565,9 +575,9 @@ private struct FrontFace: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.6)))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Space.panelSides)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(height: folderExpanded ? 138 : 46)
+        .frame(height: folderExpanded ? 138 + 2 * Space.panelTopBottom - 16 : 32 + 2 * Space.panelTopBottom)
         .clipped()
         .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
         .contentShape(Rectangle())
@@ -1514,8 +1524,7 @@ private struct BackFace: View {
                 .foregroundStyle(Palette.soft)
                 .arrive()
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
+            .padding(Space.insideCard)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: flip)

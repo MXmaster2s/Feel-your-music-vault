@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import UserNotifications
+import UIKit
 
 /// Feel TV, as seen from the iPhone: the Apple TVs on the Wi-Fi where Feel TV is open, and the
 /// one Feel is playing on. While connected, Feel TV plays the song (the iPhone sends it the file)
@@ -63,8 +64,14 @@ final class FeelTVLink {
             }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                // A real Apple TV first, then the simulator; by name within each.
-                self.tvs = found.sorted { ($0.isSimulator ? 1 : 0, $0.name) < ($1.isSimulator ? 1 : 0, $1.name) }
+                // A real iPhone uses only real Apple TVs, and Feel in the iPhone simulator only
+                // Feel TV in the Apple TV simulator, so a test never takes over someone's TV.
+                #if targetEnvironment(simulator)
+                let mine = found.filter { $0.isSimulator }
+                #else
+                let mine = found.filter { !$0.isSimulator }
+                #endif
+                self.tvs = mine.sorted { $0.name < $1.name }
                 self.connectIfNeeded()
             }
         }
@@ -145,6 +152,12 @@ final class FeelTVLink {
                     self.connecting = nil
                     self.lastHeardFromTV = Date()
                     self.connected = tv
+                    #if targetEnvironment(simulator)
+                    let kind = "simulator"
+                    #else
+                    let kind = "iphone"
+                    #endif
+                    self.send(TVMessage(kind: .hello, name: UIDevice.current.name, text: kind))
                     self.onMirrorStart?()
                     if self.pendingSound {
                         self.pendingSound = false
