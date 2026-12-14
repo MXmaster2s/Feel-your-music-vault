@@ -34,22 +34,57 @@ final class FilmStage {
         // Past the line the screen is taken; a little give, like the end of a scroll view.
         let over = max(raw - 1, 0)
         let p = raw <= 1 ? raw : 1 + 0.12 * (1 - 1 / (over * 1.6 + 1))
-        if (pull < 1) != (p < 1) { UIImpactFeedbackGenerator(style: p >= 1 ? .medium : .light).impactOccurred() }
+        // A tap in the hand at the half-way line: let go from here and the film opens.
+        if (pull < Self.commit) != (p < Self.commit) {
+            UIImpactFeedbackGenerator(style: p >= Self.commit ? .medium : .light).impactOccurred()
+        }
         pull = p
+    }
+
+    /// Past this, a thumb at rest opens the film; before it, the darkness goes back.
+    static let commit: CGFloat = 0.5
+
+    /// Where a movement at `velocity` (per second) would come to rest, from `value`: Apple's
+    /// own projection for fluid gestures (WWDC18 "Designing Fluid Interfaces"), with the
+    /// deceleration of a scroll view. The gesture is judged by where it is going, not by
+    /// where the thumb happened to lift, so a short quick flick counts like a long slow pull.
+    static func projected(_ value: CGFloat, velocity: CGFloat) -> CGFloat {
+        let rate: CGFloat = 0.998
+        return value + velocity / 1000 * rate / (1 - rate)
     }
 
     /// The thumb let go, moving at `velocity` points a second.
     func release(velocity: CGFloat) {
-        if pull >= 1 {
-            open = true
-            withAnimation(.spring(duration: 0.3, bounce: 0)) { pull = 1 }
-            withAnimation(.spring(duration: 0.8, bounce: 0.1)) { iris = 1 }
+        let v = velocity / Self.travel
+        let goal = Self.projected(pull, velocity: v)
+        // (A flick counts once the pull has really begun: a brush of the screen opens nothing.)
+        if pull >= 1 || (goal >= Self.commit && pull > 0.07) {
+            // The darkness takes the rest of the screen at the thumb's own speed; only then
+            // does the film open from the centre.
+            let left = 1 - pull
+            let v0 = left > 0.02 ? Double(max(v, 0) / left) : 0
+            if left <= 0.02 {
+                withAnimation(.spring(duration: 0.3, bounce: 0)) { pull = 1 }
+                openFilm()
+            } else {
+                withAnimation(.interpolatingSpring(duration: 0.38, bounce: 0, initialVelocity: v0)) {
+                    pull = 1
+                } completion: {
+                    // Turned round meanwhile (a new touch pulled it back): leave it.
+                    if self.pull > 0.98 { self.openFilm() }
+                }
+            }
         } else {
-            // Not far enough: back up into the island at the thumb's own speed, with a small
-            // overshoot, like something elastic let go.
-            let v = pull > 0.02 ? Double((velocity / Self.travel) / (0 - pull)) : 0
-            withAnimation(.interpolatingSpring(duration: 0.6, bounce: 0.32, initialVelocity: v)) { pull = 0 }
+            // Not going far enough: back up into the island at the thumb's own speed, with a
+            // small overshoot, like something elastic let go.
+            let v0 = pull > 0.02 ? Double(v / (0 - pull)) : 0
+            withAnimation(.interpolatingSpring(duration: 0.6, bounce: 0.32, initialVelocity: v0)) { pull = 0 }
         }
+    }
+
+    private func openFilm() {
+        open = true
+        withAnimation(.spring(duration: 0.8, bounce: 0.1)) { iris = 1 }
     }
 
     /// A tap on the film, or a pull down on it: the opening, backwards.
@@ -65,11 +100,15 @@ final class FilmStage {
 
     /// A thumb moving down the open film closes the iris with it.
     func filmDrag(_ translation: CGFloat) {
-        iris = max(0.04, 1 - max(translation, 0) / 380)
+        iris = max(0.04, 1 - max(translation, 0) / Self.filmTravel)
     }
+    static let filmTravel: CGFloat = 380
 
-    func filmRelease() {
-        if iris < 0.9 { close() } else { withAnimation(.spring(duration: 0.4, bounce: 0.2)) { iris = 1 } }
+    /// Let go on the film: it closes when the movement is heading for the half-way line (a
+    /// short flick down is enough), and opens again otherwise.
+    func filmRelease(velocity: CGFloat = 0) {
+        let goal = Self.projected(iris, velocity: -velocity / Self.filmTravel)
+        if goal < 0.5 { close() } else { withAnimation(.spring(duration: 0.4, bounce: 0.2)) { iris = 1 } }
     }
 }
 
@@ -267,7 +306,7 @@ struct SongFilm: View {
         .onTapGesture { stage.close() }
         .gesture(DragGesture(minimumDistance: 8)
             .onChanged { g in stage.filmDrag(g.translation.height) }
-            .onEnded { _ in stage.filmRelease() })
+            .onEnded { g in stage.filmRelease(velocity: g.velocity.height) })
         .task(id: url) {
             let asset = AVURLAsset(url: url)
             if let track = try? await asset.loadTracks(withMediaType: .video).first,

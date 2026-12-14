@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.0"
-    CURRENT_PROJECT_VERSION: "10"
+    CURRENT_PROJECT_VERSION: "11"
 targets:
   Feel:
     type: application
@@ -38,6 +38,7 @@ targets:
         AVInitialRouteSharingPolicy: LongFormAudio
         NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on.
         NSBonjourServices: [_airplay._tcp, _feeltv._tcp]
+        NSMicrophoneUsageDescription: Feel listens for a few seconds to match Feel TV with your Bluetooth speaker. The sound stays on your iPhone and is never kept.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true

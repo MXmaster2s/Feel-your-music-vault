@@ -39,6 +39,14 @@ struct TVMessage: Codable {
         case grid
         /// TV → iPhone: a press on the Apple TV remote (`name`: toggle, back, forward, flip, loop).
         case remote
+        /// iPhone → TV: "what does your clock say?", with the iPhone's clock (`t0`). TV → iPhone:
+        /// the answer, `t0` sent back and the TV's clock when it was asked (`at`). From a few of
+        /// these the iPhone knows how far the two clocks are apart, to about a millisecond.
+        case clock
+        /// iPhone → TV, every 2 seconds while the TV plays the sound: the song is at `position`
+        /// at the moment `at` on the TV's clock. The TV checks itself against it and steps back
+        /// in line when it has drifted. TV → iPhone: how far off it was (`position`, seconds).
+        case sync
     }
     var kind: Kind
     var name: String? = nil
@@ -49,6 +57,12 @@ struct TVMessage: Codable {
     var mirror: MirrorState? = nil
     var text: String? = nil
     var grid: [[Int]]? = nil
+    /// With play, seek and sync: the moment, on the TV's clock (seconds), at which the song is
+    /// at `position`. The TV starts the sound for exactly that moment instead of "when the
+    /// message arrives", so the two devices stay a fixed, known distance apart.
+    var at: Double? = nil
+    /// With clock: the asker's own clock when it asked.
+    var t0: Double? = nil
 }
 
 /// The iPhone's screen, as Feel TV copies it while both apps are open.
@@ -74,6 +88,9 @@ struct MirrorState: Codable, Equatable {
     var onAirPlay: Bool? = nil
     /// How far the note side is scrolled on the iPhone: 0 top, 1 bottom; nil from older builds.
     var noteScroll: Double? = nil
+    /// Which lights are on in each row (bit i is light i); nil from older builds, which fill
+    /// each row from the left.
+    var masks: [Int]? = nil
 }
 
 /// One TCP connection carries frames: a 4-byte big-endian length, one type byte, then the payload.

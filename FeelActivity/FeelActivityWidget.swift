@@ -8,6 +8,7 @@ struct FeelWidgets: WidgetBundle {
     var body: some Widget {
         FeelLiveActivity()
         FeelHomeWidget()
+        FeelGoalsWidget()
     }
 }
 
@@ -106,6 +107,62 @@ private struct FeelWidgetView: View {
                 ButtonRow(state: state, showClose: false)
             }
             .containerBackground(.black, for: .widget)
+        }
+    }
+}
+
+
+// MARK: Goals widget
+
+private struct GoalsEntry: TimelineEntry {
+    var date: Date
+    var goals: [String]
+    var state: State
+}
+
+private struct GoalsProvider: TimelineProvider {
+    static let sample = ["Finish the first chapter of my book", "Run 5 km without stopping"]
+    private var now: GoalsEntry {
+        GoalsEntry(date: .now, goals: FeelShared.loadGoals(), state: FeelShared.load() ?? FeelProvider.sample)
+    }
+    func placeholder(in context: Context) -> GoalsEntry {
+        GoalsEntry(date: .now, goals: Self.sample, state: FeelProvider.sample)
+    }
+    func getSnapshot(in context: Context, completion: @escaping (GoalsEntry) -> Void) {
+        // In the widget gallery: example goals, so the widget shows what it is for.
+        completion(context.isPreview && FeelShared.loadGoals().isEmpty
+                   ? GoalsEntry(date: .now, goals: Self.sample, state: FeelProvider.sample) : now)
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<GoalsEntry>) -> Void) {
+        completion(Timeline(entries: [now], policy: .never))
+    }
+}
+
+/// The two goals set in Feel, with Play/Pause and the volume, on the Home Screen; the goals
+/// alone on the Lock Screen. Feel reloads it whenever a goal, the play state or the volume
+/// changes. A tap on the goals opens Feel on "set your goal".
+struct FeelGoalsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: FeelShared.goalsWidgetKind, provider: GoalsProvider()) { entry in
+            GoalsWidgetView(entry: entry)
+                .widgetURL(FeelLink.goals)
+        }
+        .configurationDisplayName("Feel goals")
+        .description("Your two goals, with play, pause and volume. The song loops until they're done.")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+    }
+}
+
+private struct GoalsWidgetView: View {
+    var entry: GoalsEntry
+    @Environment(\.widgetFamily) private var family
+    var body: some View {
+        if family == .accessoryRectangular {
+            GoalsLockBody(goals: entry.goals)
+                .containerBackground(.clear, for: .widget)
+        } else {
+            GoalsWidgetBody(goals: entry.goals, state: entry.state, small: family == .systemSmall)
+                .containerBackground(.black, for: .widget)
         }
     }
 }

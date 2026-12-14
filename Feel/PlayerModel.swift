@@ -3,6 +3,8 @@ import UIKit
 import MediaPlayer
 import Observation
 import QuartzCore
+import MediaAccessibility
+import WidgetKit
 
 /// Plays one track, reads the note beside it, and drives the three rows of lights.
 @MainActor
@@ -29,6 +31,26 @@ final class PlayerModel {
     /// nil shows the whole note lit.
     var litWords: Int? { hasPlayed && !lyrics.isEmpty ? revealedWords : nil }
     @ObservationIgnored private var lastWordAt: TimeInterval = 0
+    /// When each word of the note is sung, in seconds, from a .lrc file with the song's name
+    /// (see `TimedLyrics`). Empty: no timing is known, and one word lights per beat.
+    @ObservationIgnored private var wordTimes: [Double] = []
+    /// The words follow the singing (a .lrc is beside the song), not the beat.
+    var wordsAreTimed = false
+    private func setNote(_ text: String, times: [Double] = []) {
+        lyrics = text
+        wordTimes = times
+        wordsAreTimed = !times.isEmpty
+        revealedWords = 0
+    }
+    /// Words sung by `t`: the last word whose time has come (binary search).
+    private func wordsSung(by t: Double) -> Int {
+        var lo = 0, hi = wordTimes.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if wordTimes[mid] <= t { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
 
     var isPlaying = false { didSet { if isPlaying != oldValue { updateLive() } } }
     /// A Play/Pause press still reaching the speaker (AirPlay to an Apple TV takes seconds):
@@ -47,7 +69,15 @@ final class PlayerModel {
     /// launches, shown as cards one below the other. Setting one puts the current song on loop:
     /// the music plays until the goals are done.
     var goals: [String] = PlayerModel.loadGoals() {
-        didSet { UserDefaults.standard.set(goals, forKey: "feel.goals") }
+        didSet {
+            UserDefaults.standard.set(goals, forKey: "feel.goals")
+            if goals != oldValue { saveGoalsForWidget() }
+        }
+    }
+    /// The goals widget on the Home Screen and Lock Screen shows the same goals.
+    private func saveGoalsForWidget() {
+        FeelShared.saveGoals(goals)
+        WidgetCenter.shared.reloadTimelines(ofKind: FeelShared.goalsWidgetKind)
     }
     static let goalLimit = 100
     static let maxGoals = 2
@@ -135,31 +165,64 @@ final class PlayerModel {
     /// play together (iOS sends an app's sound to one output only, so the Apple TV plays its
     /// own copy through Feel TV).
     var onBluetooth: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+        #if DEBUG
+        // The simulator has no Bluetooth: `-pretendBluetooth` lets Feel TV's play-along be tested there.
+        if Self.pretendBluetooth { return true }
+        #endif
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains {
             [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0.portType)
         }
     }
+    #if DEBUG
+    static let pretendBluetooth = CommandLine.arguments.contains("-pretendBluetooth")
+    /// `-quietTest`: the self-tests run without a sound from the iPhone or Feel TV.
+    static let quietTest = CommandLine.arguments.contains("-quietTest")
+    #endif
+    /// The same, kept for the screen (set whenever the route is read).
+    var bluetoothNow = false
+    /// The last card shows Feel TV's delay: both devices play, or they just started to.
+    var delayOnCard: Bool { (FeelTVLink.shared.soundOnTV && bluetoothNow) || showTVDelay }
+
+    // For DelayListener: the song's file and exact place, and the iPhone's own sound off and on.
+    var songFile: URL? { playFile }
+    var exactPosition: Double { player.map { Self.seconds($0.currentTime()) } ?? current }
+    func muteOwnSound(_ muted: Bool) { player?.volume = muted ? 0 : 1 }
     /// Feel TV and the iPhone's Bluetooth device both play the song.
     var playsAlong: Bool { FeelTVLink.shared.soundOnTV && onBluetooth }
-    /// How far Feel TV plays behind the iPhone, in milliseconds (0-1000, 1 ms steps), to match
-    /// the Bluetooth device's lag.
-    var tvDelayMs: Int = min(max(UserDefaults.standard.object(forKey: "feel.tvDelayMs") as? Int ?? 150, 0), 1000) {
+    /// How far Feel TV plays behind the iPhone, in milliseconds, 1 ms steps: above 0 the TV
+    /// waits (a Bluetooth speaker is late), below 0 it plays ahead (a TV or sound bar that is
+    /// itself late). Three seconds either way.
+    static let tvDelayRange = -3000...3000
+    var tvDelayMs: Int = min(max(UserDefaults.standard.object(forKey: "feel.tvDelayMs") as? Int ?? 150,
+                                 PlayerModel.tvDelayRange.lowerBound), PlayerModel.tvDelayRange.upperBound) {
         didSet {
             // Never assign tvDelayMs in here: in an @Observable class a property set inside its
             // own didSet calls didSet again, without end (the crash in build 9). Changes come
-            // through nudgeTVDelay, which keeps the value in 0...1000.
+            // through setTVDelay and nudgeTVDelay, which keep the value in range.
             guard tvDelayMs != oldValue else { return }
             UserDefaults.standard.set(tvDelayMs, forKey: "feel.tvDelayMs")
-            // Heard at once: Feel TV moves to the new distance behind the iPhone.
-            if playsAlong, isPlaying, let p = player {
-                FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(Self.seconds(p.currentTime()))))
-            }
+            sendTVDelaySoon()
         }
     }
-    /// Moves Feel TV's delay by `ms` milliseconds, staying within 0...1000.
-    func nudgeTVDelay(_ ms: Int) {
-        let next = min(max(tvDelayMs + ms, 0), 1000)
+    /// Moves Feel TV's delay by `ms` milliseconds, staying in range.
+    func nudgeTVDelay(_ ms: Int) { setTVDelay(tvDelayMs + ms) }
+    /// Sets Feel TV's delay, staying in range.
+    func setTVDelay(_ ms: Int) {
+        let next = min(max(ms, Self.tvDelayRange.lowerBound), Self.tvDelayRange.upperBound)
         if next != tvDelayMs { tvDelayMs = next }
+    }
+    @ObservationIgnored private var delaySend: Task<Void, Never>?
+    /// Heard almost at once: Feel TV moves to the new distance from the iPhone. While the dial
+    /// turns, the TV is told at most eight times a second (each telling is a small jump in its
+    /// sound), and always once more when the dial stops.
+    private func sendTVDelaySoon() {
+        guard delaySend == nil else { return }
+        delaySend = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self else { return }
+            self.delaySend = nil
+            if self.playsAlong, self.isPlaying { FeelTVLink.shared.send(self.tvMoment(.seek)) }
+        }
     }
     /// When the song was last heard playing, and when the sound last went by AirPlay.
     @ObservationIgnored private var lastHeardPlaying = Date.distantPast
@@ -178,19 +241,111 @@ final class PlayerModel {
     /// Feel TV and Bluetooth just started playing together: the last card shows the delay until
     /// it is set with the tick.
     var showTVDelay = false
-    /// Where Feel TV should be when the iPhone is at `t`: behind by the delay while both play.
-    func tvPosition(_ t: Double) -> Double { playsAlong ? max(0, t - Double(tvDelayMs) / 1000) : t }
+    /// Where Feel TV should be when the iPhone is at `t`: behind (or ahead) by the delay while
+    /// both play. On loop the place wraps round the song's end, as the song itself does.
+    func tvPosition(_ t: Double) -> Double {
+        guard playsAlong else { return t }
+        let p = t - Double(tvDelayMs) / 1000
+        guard loop, duration > 0 else { return p }
+        let m = p.truncatingRemainder(dividingBy: duration)
+        return m < 0 ? m + duration : m
+    }
+    /// On loop, one of the two devices is past the song's end and the other is not yet (they
+    /// play the delay apart), or either is within a moment of it. Each device steps over the
+    /// end by itself without a gap, and a song's stated length can be a frame (26 ms for an
+    /// MP3) off its real one, so no check is sent until both are clear of the end.
+    private func tvNearLoopPoint(_ t: Double) -> Bool {
+        guard loop, duration > 0 else { return false }
+        let tv = t - (playsAlong ? Double(tvDelayMs) / 1000 : 0)
+        return min(t, tv) < 0.15 || max(t, tv) > duration - 0.15
+    }
+    /// "The song is at this place at this moment", for Feel TV: the place the TV should be at
+    /// (the iPhone's, moved by the delay) and the moment as the TV's own clock shows it. Feel
+    /// TV starts its sound for exactly that moment, so the distance between the two devices
+    /// is the same after every play, seek and loop (an older Feel TV gets the place alone).
+    private func tvMoment(_ kind: TVMessage.Kind, place: Double? = nil) -> TVMessage {
+        let now = CACurrentMediaTime()
+        let t = place ?? player.map { Self.seconds($0.currentTime()) } ?? current
+        return TVMessage(kind: kind, position: tvPosition(t), at: FeelTVLink.shared.tvClock(now))
+    }
+    /// Play was pressed and the iPhone's own sound is still starting: Feel TV is told the
+    /// moment once the song is really running here (see `tick`).
+    @ObservationIgnored private var tvPlayPending = false
+    @ObservationIgnored private var lastTVSync: TimeInterval = 0
     /// The iPhone is heard unless Feel TV alone has the sound.
     private func applyTVVolume() {
-        guard FeelTVLink.shared.soundOnTV else { return }
+        guard FeelTVLink.shared.soundOnTV, !DelayListener.shared.busy else { return }
         player?.volume = onBluetooth ? 1 : 0
     }
     var outputIcon = "iphone" { didSet { if outputIcon != oldValue { updateLive() } } }
     /// Goes up each time the person picks a folder or file (not the bundled copy).
     var loadCount = 0
 
+    /// Which lights are on in each of the three rows: bit i is light i (0...5).
+    var masks: [Int] = [0, 0, 0]
     /// How many lights are on in each row (0...6).
-    var lit: [Int] = [0, 0, 0]
+    var lit: [Int] { masks.map(\.nonzeroBitCount) }
+
+    // MARK: Lights that follow the sound, calm mode, vibration
+
+    /// How strongly the bass, the middle and the top of the sound stand out, 50 times a second
+    /// (see `FrequencyMap.lightLevels`): one row of lights each.
+    @ObservationIgnored private var bandLevels: [[Float]] = []
+    /// Each row's level as shown: up at once, down over a third of a second.
+    @ObservationIgnored private var shown: [Float] = [0, 0, 0]
+    /// The order in which each row's six lights come on: `order[r][i]` is light i's turn.
+    /// Shuffled on every beat, so no two beats light the same places.
+    @ObservationIgnored private var order: [[Int]] = (0..<3).map { _ in Array(0..<6).shuffled() }
+    /// When each light last went on or off.
+    @ObservationIgnored private var changedAt = [[TimeInterval]](repeating: [TimeInterval](repeating: 0, count: 6), count: 3)
+    @ObservationIgnored private var lastLightsAt: TimeInterval = 0
+    /// A light keeps its state at least this long, so no light goes on more than three times a
+    /// second: the limit accessibility guidance sets for flashing (WCAG 2.3.1, Apple's HIG).
+    /// Twice as long in the calm mode.
+    private var lightHold: TimeInterval { calm ? 0.34 : 0.17 }
+
+    /// Calm lights: on with iOS's Reduce Motion or Dim Flashing Lights, or Feel's own switch in
+    /// the Settings app. Lights fade instead of snapping, flash at half the rate, and the hole
+    /// screen stops at half brightness.
+    var calm = PlayerModel.readCalm()
+    private static func readCalm() -> Bool {
+        UIAccessibility.isReduceMotionEnabled || MADimFlashingLightsEnabled()
+            || UserDefaults.standard.bool(forKey: "calmLights")
+    }
+    /// A tap in the hand on every beat (and a lighter one on the sound's bright hits), so the
+    /// song is felt as well as seen. On unless switched off in the Settings app.
+    var vibrate = PlayerModel.readVibrate()
+    private static func readVibrate() -> Bool {
+        UserDefaults.standard.object(forKey: "vibrateOnBeat") as? Bool ?? true
+    }
+    @ObservationIgnored private let thump = UIImpactFeedbackGenerator(style: .heavy)
+    @ObservationIgnored private let lightTap = UIImpactFeedbackGenerator(style: .light)
+    @ObservationIgnored private var lastTickAt: TimeInterval = 0
+    @ObservationIgnored private var lastTop: Float = 0
+    @ObservationIgnored private var settingsObservers: [NSObjectProtocol] = []
+    private func watchSettings() {
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let c = Self.readCalm(), v = Self.readVibrate()
+                if c != self.calm { self.calm = c }
+                if v != self.vibrate { self.vibrate = v }
+            }
+        }
+        let nc = NotificationCenter.default
+        settingsObservers = [
+            nc.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main, using: refresh),
+            nc.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main, using: refresh),
+            nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main, using: refresh),
+        ]
+    }
+    /// The first moments of a beat (the beat border is a little wider then).
+    var onBeat: Bool { isPlaying && CACurrentMediaTime() - beatStart < 0.12 }
+
+    private func clearLights() {
+        if masks != [0, 0, 0] { masks = [0, 0, 0] }
+        shown = [0, 0, 0]
+    }
     /// The song's frequency map: columns over time, 7 bands each (row 0 = lowest), levels 0...4.
     var heatmap: [[Int]] = []
 
@@ -224,6 +379,8 @@ final class PlayerModel {
     private static let envelopeRate = 50.0
     @ObservationIgnored private(set) var folderURL: URL?
     @ObservationIgnored private var folderNotes: [URL] = []
+    /// The .lrc files in the Music Vault (lyrics with the time of each line).
+    @ObservationIgnored private var folderTimed: [URL] = []
     /// Videos in the Music Vault; one with a song's name is that song's film.
     var folderVideos: [URL] = []
 
@@ -293,9 +450,10 @@ final class PlayerModel {
         ) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                 .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-            let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?
-                .outputs.contains { $0.portType == .airPlay } ?? false
-            MainActor.assumeIsolated { self?.routeChanged(reason: reason, wasAirPlay: before) }
+            let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs ?? []
+            let before = previous.contains { $0.portType == .airPlay }
+            let beforeBT = previous.contains { [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0.portType) }
+            MainActor.assumeIsolated { self?.routeChanged(reason: reason, wasAirPlay: before, wasBluetooth: beforeBT) }
         }
         setupRemoteCommands()
         systemVolumeChanged(AVAudioSession.sharedInstance().outputVolume)
@@ -304,13 +462,15 @@ final class PlayerModel {
             Task { @MainActor in self?.systemVolumeChanged(v) }
         }
         AirPlayDirectory.shared.onChange = { [weak self] in self?.updateRoute() }
+        watchSettings()
+        saveGoalsForWidget()
         FeelTVLink.shared.onSoundToTV = { [weak self] in self?.startOnTV() }
         FeelTVLink.shared.onSoundBack = { [weak self] in self?.player?.volume = 1 }
     }
 
     /// Sound moved to an AirPlay device (the system picker, or holding the iPhone near a HomePod
     /// or Apple TV): play there, and show the light flying to the island.
-    private func routeChanged(reason: AVAudioSession.RouteChangeReason?, wasAirPlay: Bool) {
+    private func routeChanged(reason: AVAudioSession.RouteChangeReason?, wasAirPlay: Bool, wasBluetooth: Bool) {
         updateRoute()
         let nowAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
         let link = FeelTVLink.shared
@@ -328,6 +488,10 @@ final class PlayerModel {
             p.play()
             startTimer()
         }
+        // Feel is listening with the microphone (the delay is being measured), or both devices
+        // already play together and the Bluetooth device only changed its description (the
+        // microphone going on or off does that): where the song plays has not changed.
+        if DelayListener.shared.busy || (wasBluetooth && onBluetooth && link.soundOnTV) { return }
         // Onto a Bluetooth device while Feel TV is open and the song plays (straight from the Apple
         // TV, or by way of the iPhone's speaker): Feel TV plays along with its own copy.
         if onBluetooth, link.connected != nil, isPlaying, wasAirPlay || link.soundOnTV || Date().timeIntervalSince(lastAirPlayAt) < 60 {
@@ -368,7 +532,7 @@ final class PlayerModel {
         if let f = playFile { link.sendSong(f, name: trackName) }
         link.send(TVMessage(kind: .loop, loop: loop))
         link.send(TVMessage(kind: .volume, volume: volume))
-        if isPlaying { link.send(TVMessage(kind: .play, position: tvPosition(current))) } else { togglePlay() }
+        if isPlaying { link.send(tvMoment(.play)) } else { togglePlay() }
     }
 
     func routePickerClosed() {
@@ -531,6 +695,8 @@ final class PlayerModel {
     /// Reads the current output; the system route picker changes it, this only reports it.
     func updateRoute() {
         applyTVVolume()
+        let bt = onBluetooth
+        if bt != bluetoothNow { bluetoothNow = bt }
         let outs = AVAudioSession.sharedInstance().currentRoute.outputs
         let out = outs.first
         outputName = out?.portName ?? "iPhone"
@@ -566,7 +732,13 @@ final class PlayerModel {
         let songNotes = notes
         if let mp3 = Bundle.main.urls(forResourcesWithExtension: "mp3", subdirectory: nil)?.first {
             loadAudio(url: mp3)
-            lyrics = Self.note(for: mp3, in: songNotes).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+            let lrc = Bundle.main.urls(forResourcesWithExtension: "lrc", subdirectory: nil) ?? []
+            if let timed = Self.note(for: mp3, in: lrc).flatMap({ try? Data(contentsOf: $0) })
+                .flatMap({ TimedLyrics.decode($0) }).map({ TimedLyrics.parse($0) }), !timed.times.isEmpty {
+                setNote(timed.text, times: timed.times)
+            } else {
+                setNote(Self.note(for: mp3, in: songNotes).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "")
+            }
         }
     }
 
@@ -623,6 +795,7 @@ final class PlayerModel {
         folderNotes = files
             .filter { ["md", "markdown"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        folderTimed = files.filter { $0.pathExtension.lowercased() == "lrc" }
         // A video with a song's name plays, silent, in time with that song (like its .md note).
         folderVideos = files.filter { ["mp4", "m4v", "mov"].contains($0.pathExtension.lowercased()) }
         folderTracks = files
@@ -635,6 +808,7 @@ final class PlayerModel {
     func openTrack(_ track: URL, play: Bool = false) {
         let folder = folderURL
         let notes = folderNotes
+        let timedNotes = folderTimed
         Task.detached(priority: .userInitiated) { [weak self] in
             let ok = folder?.startAccessingSecurityScopedResource() ?? false
             defer { if ok { folder?.stopAccessingSecurityScopedResource() } }
@@ -642,13 +816,18 @@ final class PlayerModel {
             let text = PlayerModel.note(for: track, in: notes)
                 .flatMap { PlayerModel.coordinatedRead($0) }
                 .flatMap { String(data: $0, encoding: .utf8) }
+            // A .lrc with the song's name: its words, each with the moment it is sung.
+            let timed = PlayerModel.note(for: track, in: timedNotes)
+                .flatMap { PlayerModel.coordinatedRead($0) }
+                .flatMap { TimedLyrics.decode($0) }
+                .map { TimedLyrics.parse($0) }
             await MainActor.run {
                 guard let self else { return }
                 self.currentTrack = track
                 if let audio { self.loadAudio(data: audio, url: track) }
                 if audio != nil && play { self.togglePlay() }
-                self.lyrics = text ?? ""
-                self.revealedWords = 0
+                if let timed, !timed.times.isEmpty { self.setNote(timed.text, times: timed.times) }
+                else { self.setNote(text ?? "") }
                 self.showGuide = false
             }
         }
@@ -671,8 +850,11 @@ final class PlayerModel {
         // The note beside it, when the file sits in the opened folder; otherwise none.
         let name = url.deletingPathExtension().lastPathComponent.lowercased()
         let note = folderNotes.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name }
+        let timedNote = folderTimed.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name }
         let folderOK = folderURL?.startAccessingSecurityScopedResource() ?? false
-        lyrics = note.flatMap { Self.coordinatedRead($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let timed = timedNote.flatMap { Self.coordinatedRead($0) }.flatMap { TimedLyrics.decode($0) }.map { TimedLyrics.parse($0) }
+        if let timed, !timed.times.isEmpty { setNote(timed.text, times: timed.times) }
+        else { setNote(note.flatMap { Self.coordinatedRead($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "") }
         if folderOK { folderURL?.stopAccessingSecurityScopedResource() }
         showGuide = false
         hasLoaded = true
@@ -682,8 +864,7 @@ final class PlayerModel {
     /// One of Rohit's songs, bought in Feel: plays on loop, as the purchase promises.
     func playOriginal(_ url: URL, note: String) {
         openAudio(url)
-        lyrics = note
-        revealedWords = 0
+        setNote(note)
         loop = true
         if !isPlaying { togglePlay() }
     }
@@ -702,7 +883,7 @@ final class PlayerModel {
         stopTimer()
         if let old = playFile { try? FileManager.default.removeItem(at: old) }
         playFile = file
-        let item = AVPlayerItem(url: file)
+        let item = SongItem.make(file)
         let p = player ?? AVQueuePlayer()
         if let q = p as? AVQueuePlayer {
             q.removeAllItems()
@@ -731,7 +912,7 @@ final class PlayerModel {
         current = 0
         isPlaying = false
         beatStart = 0
-        lit = [0, 0, 0]
+        clearLights()
         hasPlayed = false
         revealedWords = 0
         let asset = item.asset
@@ -752,7 +933,7 @@ final class PlayerModel {
             return
         }
         if let q = p as? AVQueuePlayer, q.currentItem == nil, let f = playFile {
-            q.insert(AVPlayerItem(url: f), after: nil)
+            q.insert(SongItem.make(f), after: nil)
         }
         p.seek(to: .zero)
         if loop {
@@ -773,7 +954,7 @@ final class PlayerModel {
         let later = q.items().filter { $0 !== cur }
         if loop {
             if later.isEmpty {
-                let copy = AVPlayerItem(url: file)
+                let copy = SongItem.make(file)
                 copy.externalMetadata = cur.externalMetadata
                 q.insert(copy, after: cur)
             }
@@ -795,11 +976,17 @@ final class PlayerModel {
         let id = analysisID
         heatmap = []
         envelope = []
+        bandLevels = []
         Task.detached(priority: .utility) { [weak self] in
             let loud = FrequencyMap.envelope(url: file, rate: PlayerModel.envelopeRate)
             await MainActor.run {
                 guard let self, self.analysisID == id else { return }
                 self.envelope = loud
+            }
+            let bands = FrequencyMap.lightLevels(url: file, rate: PlayerModel.envelopeRate)
+            await MainActor.run {
+                guard let self, self.analysisID == id else { return }
+                self.bandLevels = bands
             }
             let grid = FrequencyMap.compute(url: file, columns: 120)
             await MainActor.run {
@@ -826,7 +1013,7 @@ final class PlayerModel {
             userPausedAt = Date()
             FeelTVLink.shared.send(TVMessage(kind: .pause, position: tvPosition(Self.seconds(p.currentTime()))))
             if tapRemaining == nil { stopTimer() }
-            lit = [0, 0, 0]
+            clearLights()
             // The ring runs backwards while the song is taken back from the speaker (sound
             // already sent to an AirPlay device keeps playing for its buffer's length).
             let w = max(Self.outputWait(), 1.0)
@@ -848,7 +1035,10 @@ final class PlayerModel {
                 await Task.detached { try? AVAudioSession.sharedInstance().setActive(true) }.value
                 guard isPlaying, player === p else { return }
                 p.play()
-                FeelTVLink.shared.send(TVMessage(kind: .play, position: tvPosition(Self.seconds(p.currentTime()))))
+                // With one clock for both devices, Feel TV is told once the song really runs
+                // here; an older Feel TV is told now.
+                if FeelTVLink.shared.clockApart != nil { tvPlayPending = true }
+                else { FeelTVLink.shared.send(tvMoment(.play)) }
                 if let np = nowPlaying { Task { _ = await np.becomeActiveIfPossible() } }
                 startTimer()
                 settle(start: start, wait: Date().timeIntervalSince(start) + Self.outputWait())
@@ -893,14 +1083,23 @@ final class PlayerModel {
     @ObservationIgnored private var seekLiveTask: Task<Void, Never>?
 
     func seek(to t: TimeInterval) {
-        FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(t)))
+        let timed = FeelTVLink.shared.clockApart != nil && running
+        if !timed { FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(t))) }
         // The widget's time follows once the line stops moving (not on every step of a drag).
         seekLiveTask?.cancel()
         seekLiveTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
             if !Task.isCancelled { updateLive() }
         }
-        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
+            // The song is at its new place here: Feel TV goes to the same moment (the last of
+            // a run of seeks only; the ones a drag overtook report `false`).
+            guard done, timed else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                FeelTVLink.shared.send(self.tvMoment(.seek))
+            }
+        }
         current = t
         updateNowPlaying()
     }
@@ -920,11 +1119,26 @@ final class PlayerModel {
     private func tick() {
         let now = CACurrentMediaTime()
         let playing = running
+        #if DEBUG
+        if Self.quietTest { player?.volume = 0 }
+        #endif
         if let p = player {
             current = Self.seconds(p.currentTime())
             if p.rate != 0 { lastHeardPlaying = Date() }
         }
         if loop { syncLoopQueue() }
+        // Feel TV: told the moment once the song runs here after Play, then every 2 seconds so
+        // it can check itself (two devices' clocks drift a few milliseconds a minute).
+        if playing, FeelTVLink.shared.soundOnTV, let p = player, p.timeControlStatus == .playing {
+            if tvPlayPending {
+                tvPlayPending = false
+                lastTVSync = now
+                FeelTVLink.shared.send(tvMoment(.play))
+            } else if now - lastTVSync > 2, !tvNearLoopPoint(Self.seconds(p.currentTime())) {
+                lastTVSync = now
+                FeelTVLink.shared.send(tvMoment(.sync))
+            }
+        }
         // The goal cards' comet moves with the song: one lap in `cometBeats` beats, and each
         // beat's correction is spread over the next frames so it never jumps.
         let dt = lastCometTick > 0 ? min(now - lastCometTick, 0.1) : 0
@@ -945,7 +1159,7 @@ final class PlayerModel {
         }
         if !playing && tapRemaining == nil {
             stopTimer()
-            lit = [0, 0, 0]
+            clearLights()
             return
         }
         if playing && tapRemaining == nil {
@@ -957,14 +1171,21 @@ final class PlayerModel {
                 }
             } else {
                 let level = level(at: current)
-                let isBeat = level > avg + dev * 1.4 && level > 0.12 && now - lastBeat > 0.28
+                // Beats at least a third of a second apart: nothing in Feel flashes more than
+                // three times a second.
+                let isBeat = level > avg + dev * 1.4 && level > 0.12 && now - lastBeat > 0.34
                 avg = avg * 0.95 + level * 0.05
                 dev = dev * 0.95 + abs(level - avg) * 0.05
                 if isBeat { beat(now) }
             }
         }
-        // If no beat is heard for a while, keep the words coming at an easy pace.
-        if playing && now - lastWordAt > 0.8 {
+        if wordsAreTimed {
+            // The words follow the singing: every word whose time has come is lit (a jump back
+            // in the song unlights them again).
+            let sung = wordsSung(by: current + 0.06)
+            if sung != revealedWords { revealedWords = sung }
+        } else if playing && now - lastWordAt > 0.8 {
+            // If no beat is heard for a while, keep the words coming at an easy pace.
             revealedWords += 1
             lastWordAt = now
         }
@@ -974,12 +1195,23 @@ final class PlayerModel {
     /// Starts one light loop. Its length follows the beat: the tapped period, or the
     /// smoothed gap between detected beats.
     private func beat(_ now: TimeInterval) {
-        if running {
+        if running && !wordsAreTimed {
             revealedWords += 1
             lastWordAt = now
         }
+        // The beat in the hand: harder when the bass is strong. (Only while Feel is on screen;
+        // iOS gives no vibration to an app in the background.)
+        if running, vibrate, UIApplication.shared.applicationState == .active {
+            let bass = bandLevel(0)
+            thump.impactOccurred(intensity: CGFloat(0.6 + 0.4 * bass))
+            thump.prepare()
+        }
+        shuffleLights()
         if period > 0 {
-            beatLen = period
+            // A tapped beat faster than three a second lights every second beat.
+            var len = period
+            while len < 0.34 { len *= 2 }
+            beatLen = len
         } else if lastBeat > 0 {
             let gap = now - lastBeat
             if gap > 0.25 && gap < 1.5 { beatLen = beatLen * 0.6 + gap * 0.4 }
@@ -993,14 +1225,66 @@ final class PlayerModel {
         updateLights(now)
     }
 
+    /// How strongly a part of the sound (0 bass, 1 middle, 2 top) stands out right now, 0…1.
+    private func bandLevel(_ r: Int) -> Float {
+        guard r < bandLevels.count else { return 0 }
+        let i = Int(current * Self.envelopeRate)
+        return i >= 0 && i < bandLevels[r].count ? bandLevels[r][i] : 0
+    }
+
+    /// A new order for the lights that are off, on every beat: the lights already on keep the
+    /// first turns (so none jumps), the others draw lots for what comes on next.
+    private func shuffleLights() {
+        for r in 0..<3 {
+            let on = (0..<6).filter { masks[r] >> $0 & 1 == 1 }.sorted { order[r][$0] < order[r][$1] }
+            let off = (0..<6).filter { masks[r] >> $0 & 1 == 0 }.shuffled()
+            for (turn, i) in (on + off).enumerated() { order[r][i] = turn }
+        }
+    }
+
+    /// The three rows. With the song's sound measured, each row follows one part of it: the
+    /// bass, the middle (voice and instruments) and the top (cymbals), so the lights move the
+    /// way the music does. While the beat is tapped by hand (or before the song is measured),
+    /// they run the tapped loop: row 1 on then off, row 2 in halves, row 3 in thirds.
+    /// Either way, which lights come on is drawn afresh each beat, and no light changes more
+    /// often than `lightHold` allows.
     private func updateLights(_ now: TimeInterval) {
-        let ph = beatStart > 0 ? (now - beatStart) / beatLen : 1
-        let next: [Int] = ph >= 1 ? [0, 0, 0] : [
-            ph < 0.5 ? 6 : 0,
-            ph < 0.5 ? 3 : 6,
-            ph < 1.0 / 3 ? 2 : (ph < 2.0 / 3 ? 4 : 6),
-        ]
-        if next != lit { lit = next }
+        let dt = lastLightsAt > 0 ? min(now - lastLightsAt, 0.1) : 0
+        lastLightsAt = now
+        var want = [0, 0, 0]
+        if period > 0 || tapRemaining != nil || bandLevels.count < 3 {
+            let ph = beatStart > 0 ? (now - beatStart) / beatLen : 1
+            if ph < 1 {
+                want = [ph < 0.5 ? 6 : 0, ph < 0.5 ? 3 : 6, ph < 1.0 / 3 ? 2 : (ph < 2.0 / 3 ? 4 : 6)]
+            }
+        } else if running {
+            for r in 0..<3 {
+                shown[r] = max(bandLevel(r), shown[r] - Float(dt) * 3.2)
+                want[r] = Int((shown[r] * 6).rounded())
+            }
+            // The bright hits of the sound (a cymbal, a snare), lighter in the hand than the
+            // beat, at most four a second and never on top of a beat.
+            let top = bandLevel(2)
+            if vibrate, top > 0.8, lastTop <= 0.8, now - lastTickAt > 0.25, now - lastBeat > 0.1,
+               UIApplication.shared.applicationState == .active {
+                lightTap.impactOccurred(intensity: 0.45)
+                lightTap.prepare()
+                lastTickAt = now
+            }
+            lastTop = top
+        }
+        var next = masks
+        for r in 0..<3 {
+            for i in 0..<6 {
+                let on = order[r][i] < want[r]
+                let isOn = masks[r] >> i & 1 == 1
+                if on != isOn, now - changedAt[r][i] >= lightHold {
+                    next[r] ^= 1 << i
+                    changedAt[r][i] = now
+                }
+            }
+        }
+        if next != masks { masks = next }
     }
 
     // MARK: Tap tempo
@@ -1036,7 +1320,7 @@ final class PlayerModel {
         avg = 0
         dev = 0
         tapSeconds = 10
-        lit = [0, 0, 0]
+        clearLights()
         if !running { stopTimer() }
     }
 

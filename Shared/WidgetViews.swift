@@ -300,3 +300,106 @@ struct PlayCard: View {
         return "\(s / 60):" + String(format: "%02d", s % 60)
     }
 }
+
+
+// MARK: Goals widget: the two goals, Play/Pause and the volume
+
+/// The goals set on the back of the card, each in its own dark card as in the app, with
+/// Play/Pause beside them and the volume below. The small size keeps the volume as two
+/// buttons; the medium size has the Volume card's line.
+struct GoalsWidgetBody: View {
+    var goals: [String]
+    var state: FeelState
+    var small = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if goals.isEmpty {
+                        empty
+                    } else {
+                        ForEach(Array(goals.prefix(2).enumerated()), id: \.offset) { _, g in goalCard(g) }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if !small { PlayButton(state: state, size: 40) }
+            }
+            if small {
+                HStack(spacing: 4) {
+                    PlayButton(state: state, size: 32)
+                    Spacer(minLength: 0)
+                    volumeButton(up: false)
+                    volumeButton(up: true)
+                }
+            } else {
+                VolumeRow(state: state)
+            }
+        }
+    }
+
+    private func goalCard(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: small ? 12 : 13, weight: .semibold))
+            .foregroundStyle(ink)
+            .lineLimit(small ? (goals.count > 1 ? 2 : 4) : (goals.count > 1 ? 2 : 3))
+            .minimumScaleFactor(0.8)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, small ? 8 : 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .accessibilityLabel("Goal: \(text)")
+    }
+
+    /// No goal yet: the page's own title, and where to write one.
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            (Text("set your ") + Text("goal").italic())
+                .font(.system(size: small ? 16 : 18, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Tap to write it in Feel. The song loops until it's done.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(white: 0.6))
+                .lineLimit(3)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private func volumeButton(up: Bool) -> some View {
+        Button(intent: VolumeIntent(up: up)) {
+            Image(systemName: up ? "speaker.wave.3.fill" : "speaker.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(ink)
+                .frame(width: 32, height: 32)
+                .background(pillOff, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(up ? "Volume up" : "Volume down")
+    }
+}
+
+/// The goals on the Lock Screen: one per line, with the goal mark.
+struct GoalsLockBody: View {
+    var goals: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if goals.isEmpty {
+                Label { Text("set your ") + Text("goal").italic() } icon: { Image(systemName: "target") }
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Open Feel to write it.")
+                    .font(.system(size: 12))
+                    .opacity(0.7)
+            } else {
+                ForEach(Array(goals.prefix(2).enumerated()), id: \.offset) { _, g in
+                    Label { Text(g) } icon: { Image(systemName: "target") }
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(goals.count > 1 ? 1 : 3)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}

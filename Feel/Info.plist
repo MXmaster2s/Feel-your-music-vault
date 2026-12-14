@@ -44,6 +44,8 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Feel listens for a few seconds to match Feel TV with your Bluetooth speaker. The sound stays on your iPhone and is never kept.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

@@ -3,6 +3,7 @@ import Network
 import Observation
 import UserNotifications
 import UIKit
+import QuartzCore
 
 /// Feel TV, as seen from the iPhone: the Apple TVs on the Wi-Fi where Feel TV is open, and the
 /// one Feel is playing on. While connected, Feel TV plays the song (the iPhone sends it the file)
@@ -94,9 +95,45 @@ final class FeelTVLink {
                     self.connectIfNeeded()
                     return
                 }
+                self.askClock()
                 self.onHeartbeat?()
             }
         }
+    }
+
+    // MARK: One clock for both devices
+
+    /// Answers to "what does your clock say?": when asked (iPhone clock), how long the answer
+    /// took, and the TV's clock minus the iPhone's as that answer puts it.
+    @ObservationIgnored private var clockAnswers: [(asked: Double, took: Double, apart: Double)] = []
+    /// The TV's clock minus the iPhone's, in seconds: from the quickest answer of the last 40
+    /// seconds (the quicker the answer, the less the Wi-Fi could have bent it). Nil until Feel TV
+    /// has answered (an older Feel TV never does, and is then started the old way).
+    var clockApart: Double? {
+        let now = CACurrentMediaTime()
+        return clockAnswers.filter { now - $0.asked < 40 }.min { $0.took < $1.took }?.apart
+    }
+    /// How quick the quickest recent answer was, in seconds (the clock is known to half of it).
+    var clockTook: Double? {
+        let now = CACurrentMediaTime()
+        return clockAnswers.filter { now - $0.asked < 40 }.map(\.took).min()
+    }
+    /// A moment on the iPhone's clock, as the TV's clock shows it.
+    func tvClock(_ phoneTime: Double) -> Double? { clockApart.map { phoneTime + $0 } }
+    /// How far off Feel TV found itself at the last check (seconds; its own report).
+    @ObservationIgnored var lastTVDrift: Double?
+    @ObservationIgnored var tvDriftReports = 0
+
+    private func askClock() {
+        guard let c = connection, connected != nil else { return }
+        TVFrame.send(TVMessage(kind: .clock, t0: CACurrentMediaTime()), on: c)
+    }
+
+    private func clockAnswered(_ m: TVMessage, at now: Double) {
+        guard let t0 = m.t0, let tv = m.at, now >= t0 else { return }
+        let took = now - t0
+        clockAnswers.append((t0, took, tv - (t0 + took / 2)))
+        if clockAnswers.count > 40 { clockAnswers.removeFirst(clockAnswers.count - 40) }
     }
 
     @ObservationIgnored private var retry: Timer?
@@ -179,6 +216,14 @@ final class FeelTVLink {
                     let kind = "iphone"
                     #endif
                     self.send(TVMessage(kind: .hello, name: UIDevice.current.name, text: kind))
+                    // Six quick questions about the TV's clock, so the first song starts in step.
+                    self.clockAnswers = []
+                    Task { @MainActor [weak self] in
+                        for _ in 0..<6 {
+                            self?.askClock()
+                            try? await Task.sleep(for: .milliseconds(120))
+                        }
+                    }
                     self.onMirrorStart?()
                     if self.pendingSound {
                         self.pendingSound = false
@@ -194,11 +239,18 @@ final class FeelTVLink {
         }
         c.start(queue: .main)
         TVFrame.receive(on: c, frame: { [weak self] type, data in
+            let now = CACurrentMediaTime()
             MainActor.assumeIsolated { self?.lastHeardFromTV = Date() }
-            guard type == TVFrame.control, let m = try? JSONDecoder().decode(TVMessage.self, from: data),
-                  m.kind == .remote, let action = m.name else { return }
+            guard type == TVFrame.control, let m = try? JSONDecoder().decode(TVMessage.self, from: data) else { return }
             MainActor.assumeIsolated {
-                self?.onRemote?(action)
+                switch m.kind {
+                case .clock: self?.clockAnswered(m, at: now)
+                case .sync:
+                    self?.lastTVDrift = m.position
+                    self?.tvDriftReports += 1
+                case .remote: if let action = m.name { self?.onRemote?(action) }
+                default: break
+                }
             }
         }, closed: { [weak self] in
             MainActor.assumeIsolated {
@@ -214,6 +266,7 @@ final class FeelTVLink {
         connection = nil
         connected = nil
         pendingSound = false
+        clockAnswers = []
         if soundOnTV {
             soundOnTV = false
             onSoundBack?()
@@ -223,8 +276,14 @@ final class FeelTVLink {
     func send(_ m: TVMessage) {
         guard let c = connection, connected != nil else { return }
         // Sound messages only while the TV plays the sound; the screen copy always.
-        let sound: Set<TVMessage.Kind> = [.play, .pause, .seek, .loop, .volume, .load]
+        let sound: Set<TVMessage.Kind> = [.play, .pause, .seek, .loop, .volume, .load, .sync]
         if sound.contains(m.kind) && !soundOnTV { return }
+        #if DEBUG
+        if PlayerModel.quietTest, m.kind == .volume {
+            TVFrame.send(TVMessage(kind: .volume, volume: 0), on: c)
+            return
+        }
+        #endif
         TVFrame.send(m, on: c)
     }
 

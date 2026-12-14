@@ -29,6 +29,11 @@ struct FeelActivityAttributes: ActivityAttributes {
 enum FeelShared {
     static let group = "group.fyi.roh.feel"
     static let widgetKind = "FeelWidget"
+    /// The goals widget (Home Screen and Lock Screen).
+    static let goalsWidgetKind = "FeelGoals"
+    /// The goals set on the back of the card (up to two), for the goals widget.
+    static func saveGoals(_ goals: [String]) { UserDefaults(suiteName: group)?.set(goals, forKey: "goals") }
+    static func loadGoals() -> [String] { UserDefaults(suiteName: group)?.stringArray(forKey: "goals") ?? [] }
     private static let key = "state"
     static func save(_ state: FeelActivityAttributes.ContentState) {
         guard let data = try? JSONEncoder().encode(state) else { return }
@@ -45,6 +50,8 @@ enum FeelLink {
     static let folder = URL(string: "feel://folder")!
     static let mp3 = URL(string: "feel://mp3")!
     static let bluetooth = URL(string: "feel://bluetooth")!
+    /// The goals widget: Feel opens on "set your goal".
+    static let goals = URL(string: "feel://goals")!
 }
 
 /// Play/Pause from the Dynamic Island or the Lock Screen. A Live Activity intent runs inside the

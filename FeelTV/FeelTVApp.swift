@@ -143,12 +143,13 @@ struct TVRecord: View {
 /// The three rows of six lights from the iPhone's Volume card.
 struct TVLights: View {
     var lit: [Int]
+    var masks: [Int]? = nil
     var body: some View {
         VStack(spacing: 14) {
             ForEach(0..<3, id: \.self) { row in
                 HStack(spacing: 14) {
                     ForEach(0..<6, id: \.self) { i in
-                        let on = i < (row < lit.count ? lit[row] : 0)
+                        let on = masks.map { row < $0.count && $0[row] >> i & 1 == 1 } ?? (i < (row < lit.count ? lit[row] : 0))
                         Circle()
                             .fill(on ? Color.white : Color(white: 0.16))
                             .frame(width: 30, height: 30)
@@ -270,7 +271,7 @@ struct TVPlayerSide: View {
                             .frame(height: 120)
                     }
                     HStack(alignment: .center, spacing: 40) {
-                        TVLights(lit: model.lit)
+                        TVLights(lit: model.lit, masks: model.masks)
                             .scaleEffect(0.8, anchor: .leading)
                         Spacer(minLength: 0)
                     }

@@ -59,7 +59,14 @@ struct FeelApp: App {
             .environment(\.screenCorner, screenCorner)
             .environment(store)
             #if DEBUG
-            .task { if CommandLine.arguments.contains("-selfTestDelay") { await SelfTest.runDelay() } }
+            .task {
+                let args = CommandLine.arguments
+                if args.contains("-selfTestDelay") { await SelfTest.runDelay() }
+                if args.contains("-selfTestSync") { await SelfTest.runSync() }
+                if args.contains("-selfTestListen") { await SelfTest.runListen() }
+                if args.contains("-selfTestLights") { await SelfTest.runLights() }
+            }
+            .overlay { if CommandLine.arguments.contains("-widgetPreview") { WidgetPreview().ignoresSafeArea() } }
             #endif
             .task {
                 // The launch screen is already black, so the intro reads as one black screen for 2 seconds.

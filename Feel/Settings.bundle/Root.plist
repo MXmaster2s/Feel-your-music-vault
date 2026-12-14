@@ -126,6 +126,34 @@
 				<integer>1410</integer>
 			</array>
 		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Vibrate on the beat taps the beat in your hand while Feel is on screen. Calm lights fade instead of flashing and change half as often; they are also on whenever Reduce Motion or Dim Flashing Lights is on.</string>
+			<key>Title</key>
+			<string>Feel the music</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<true/>
+			<key>Key</key>
+			<string>vibrateOnBeat</string>
+			<key>Title</key>
+			<string>Vibrate on the beat</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<false/>
+			<key>Key</key>
+			<string>calmLights</string>
+			<key>Title</key>
+			<string>Calm lights</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
 	</array>
 </dict>
 </plist>

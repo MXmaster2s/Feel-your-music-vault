@@ -17,7 +17,7 @@ struct BeatRingLine: View {
             // The comet takes its place from the song (see PlayerModel.cometPhase); a touched
             // button's line runs on its own lap.
             let f = comet ? PlayerModel.shared.cometPhase : (t / max(lap, 0.1)).truncatingRemainder(dividingBy: 1)
-            let wide = PlayerModel.shared.lit[0] == 6 && PlayerModel.shared.isPlaying
+            let wide = PlayerModel.shared.onBeat
             let shape = radius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) } ?? AnyShape(Capsule())
             ZStack {
                 if comet {

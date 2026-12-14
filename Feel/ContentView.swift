@@ -122,6 +122,12 @@ struct ContentView: View {
     /// The song's film: how far the screen is pulled down (1: the black hole has the whole
     /// screen), whether it is open, and whether the film itself is showing.
     @State private var film = FilmStage()
+    /// A pull for the film has begun: it follows the thumb until it lifts.
+    @State private var pulling = false
+    @State private var screenHeight: CGFloat = 800
+    /// The hole screen's light: each tap away from the lights makes it brighter, up to full.
+    @State private var holeBright = 0
+    static let holeBrightSteps = 4
     /// The song playing has a film (a bought song's own, or a same-name video in the Music Vault).
     private var hasFilm: Bool { model.currentFilm != nil }
 
@@ -157,21 +163,30 @@ struct ContentView: View {
                     ZStack {
                         // What shows through the holes is heavily blurred: only the blinking reads.
                         Rectangle().fill(.thinMaterial).environment(\.colorScheme, .dark)
-                        LightsScreen(count: model.lit[row], anchor: lightsFrame, zoom: holeZoom)
+                        // The light behind the holes: brighter with each tap, up to full white
+                        // (half of that in the calm mode).
+                        Color.white.opacity(Double(holeBright) / Double(Self.holeBrightSteps) * (model.calm ? 0.5 : 1))
+                        LightsScreen(mask: model.masks[row], anchor: lightsFrame, zoom: holeZoom)
                     }
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     // Pinch in to zoom out (more, smaller holes, endlessly); pinch out to zoom back in.
                     .gesture(Pinch { s in holeZoom = min(max(holeZoom / s, 1 / LightsScreen.R), 1e6) })
-                    // Only a tap where the Volume card's lights are closes it; elsewhere does nothing.
+                    // A tap where the Volume card's lights are closes it; a tap anywhere else
+                    // makes the light behind the holes brighter, step by step up to full.
                     .onTapGesture(coordinateSpace: .global) { location in
                         if lightsFrame.insetBy(dx: -6, dy: -6).contains(location) {
                             withAnimation(.easeInOut(duration: 0.35)) { lightsRow = nil }
+                        } else if holeBright < Self.holeBrightSteps {
+                            withAnimation(.easeOut(duration: 0.25)) { holeBright += 1 }
+                            UIImpactFeedbackGenerator(style: holeBright == Self.holeBrightSteps ? .medium : .light).impactOccurred()
                         }
                     }
                     .accessibilityElement()
                     .accessibilityLabel("Lights screen")
-                    .accessibilityHint("Tap the lights to close")
+                    .accessibilityValue("Brightness \(holeBright) of \(Self.holeBrightSteps)")
+                    .accessibilityHint("Tap the lights to close. Tap elsewhere for brighter lights")
+                    .accessibilityAction(named: "Brighter") { holeBright = min(holeBright + 1, Self.holeBrightSteps) }
                     .accessibilityAction { withAnimation(.easeInOut(duration: 0.35)) { lightsRow = nil } }
                     .accessibilityAddTraits(.isButton)
 
@@ -186,7 +201,7 @@ struct ContentView: View {
                             }
                     }
                 }
-                .onAppear { holeZoom = 1 }
+                .onAppear { holeZoom = 1; holeBright = 0 }
                 .transition(.opacity)
                 .zIndex(2)
             }
@@ -208,15 +223,23 @@ struct ContentView: View {
         // A song with a film: pull the screen down (from its top half) to open it.
         .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .onChanged { g in
-                guard hasFilm, !flipped, lightsRow == nil, !film.open,
-                      g.startLocation.y < 420, g.translation.height > 0,
-                      abs(g.translation.height) > abs(g.translation.width) else { return }
+                guard hasFilm, !flipped, lightsRow == nil, !film.open else { return }
+                // The pull begins as a mostly downward movement from the upper part of the
+                // screen; once begun it follows the thumb wherever it goes (a thumb never
+                // moves in a perfectly straight line).
+                if !pulling {
+                    guard g.startLocation.y < max(screenHeight * 0.6, 420), g.translation.height > 0,
+                          abs(g.translation.height) > abs(g.translation.width) * 0.7 else { return }
+                    pulling = true
+                }
                 film.drag(g.translation.height)
             }
             .onEnded { g in
+                pulling = false
                 guard film.pull > 0, !film.open else { return }
                 film.release(velocity: g.velocity.height)
             })
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { screenHeight = $0 }
         // Feel's Live Activity: started while the app is open, so going to the Home Screen
         // closes the app into the Dynamic Island (and puts it on the Lock Screen and in
         // Notification Center), with Play/Pause there.
@@ -234,7 +257,11 @@ struct ContentView: View {
         .buttonStyle(BeatButtonStyle())
         // Feel TV copies the screen while both apps are open.
         .modifier(MirrorSender(model: model))
-        .onChange(of: flipped) { MirrorUI.shared.flipped = flipped }
+        .onChange(of: flipped) {
+            MirrorUI.shared.flipped = flipped
+            // The back of the card always opens on "set your goal"; the lyrics are one tap away.
+            if flipped { MirrorUI.shared.backPage = .goal }
+        }
         .onChange(of: MirrorUI.shared.flipRequests) { flipped.toggle() }
         // The Live Activity's icon buttons (the app's last card).
         .onOpenURL { url in
@@ -253,6 +280,10 @@ struct ContentView: View {
                 case "bluetooth":
                     flipped = false
                     routeRequest += 1
+                case "goals":
+                    // The goals widget: the card turns to "set your goal".
+                    MirrorUI.shared.backPage = .goal
+                    flipped = true
                 case "goal":
                     // feel://goal (the "Pomodoro for any goal" product page): the song plays on
                     // loop and the card turns to "set your goal", ready to type.
@@ -387,7 +418,10 @@ private struct FrontFace: View {
     /// When a slider was last touched: a tap that lands on a slider must not also count as a
     /// tap on its card (which would open the frequency grid or reset the layout).
     @State private var sliderTouchedAt = Date.distantPast
-    private var sliderJustTouched: Bool { Date().timeIntervalSince(sliderTouchedAt) < 0.6 }
+    /// The delay dial is being turned (or is still gliding): a sideways thumb there turns the
+    /// dial, never the card.
+    @State private var dialTurning = false
+    private var sliderJustTouched: Bool { dialTurning || Date().timeIntervalSince(sliderTouchedAt) < 0.6 }
 
     var body: some View {
         Card {
@@ -476,7 +510,7 @@ private struct FrontFace: View {
                 if showFreq {
                     FrequencyGrid(grid: model.heatmap,
                                   progress: model.duration > 0 ? model.current / model.duration : 0,
-                                  lit: model.lit)
+                                  masks: model.masks)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(.top, 6)
                         // Clear of the card's rounded bottom corners.
@@ -552,7 +586,7 @@ private struct FrontFace: View {
                         .accessibilityLabel("Ahead \(model.skipSeconds) seconds")
                     }
                     }
-                    Lights(lit: model.lit, onTapRow: openLights, onFrame: onLightsFrame)
+                    Lights(masks: model.masks, calm: model.calm, onTapRow: openLights, onFrame: onLightsFrame)
                 }
                 Rectangle().fill(Palette.panLine).frame(height: 1)
                 HStack(spacing: 10) {
@@ -574,6 +608,7 @@ private struct FrontFace: View {
     /// system list of AirPlay and Bluetooth devices; a Feel TV button appears under it while
     /// Feel TV is open.
     private var folder: some View {
+        VStack(spacing: 8) {
         HStack(alignment: .top, spacing: folderExpanded ? 6 : 10) {
             HStack(alignment: .top, spacing: folderExpanded ? 6 : 12) {
                 folderItem
@@ -582,12 +617,7 @@ private struct FrontFace: View {
                     pick(false)
                 }
                 RoutePanel(name: model.outputName, icon: model.outputIcon, expanded: folderExpanded,
-                           autoOpen: $autoOpenRoutes, onDelaySet: {
-                               withAnimation(.spring(duration: 0.45)) {
-                                   model.showTVDelay = false
-                                   folderExpanded = false
-                               }
-                           })
+                           autoOpen: $autoOpenRoutes)
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onRouteFrame($0) }
                     .frame(maxWidth: .infinity)
             }
@@ -619,9 +649,28 @@ private struct FrontFace: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.6)))
             }
         }
+        .frame(maxHeight: .infinity)
+        // Feel TV and a Bluetooth device play together: Feel TV's delay, across the card, for
+        // as long as they do (the tick closes the card; the controls are here again whenever
+        // the card is opened).
+        if folderExpanded && model.delayOnCard {
+            DelayRow(model: model, onTouch: { sliderTouchedAt = Date(); cardTouches += 1 },
+                     turning: { dialTurning = $0; sliderTouchedAt = Date() }, done: {
+                withAnimation(.spring(duration: 0.45)) {
+                    model.showTVDelay = false
+                    folderExpanded = false
+                }
+            })
+            .frame(height: DelayRow.height)
+            .padding(.top, 10)
+            .overlay(alignment: .top) { Rectangle().fill(Palette.panLine).frame(height: 1) }
+            .padding(.bottom, 12)
+            .transition(.opacity)
+        }
+        }
         .padding(.horizontal, Space.panelSides)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(height: folderExpanded ? 138 + 2 * Space.panelTopBottom - 16 + (model.showTVDelay ? 64 : 0) : 32 + 2 * Space.panelTopBottom)
+        .frame(height: folderExpanded ? 138 + 2 * Space.panelTopBottom - 16 + (model.delayOnCard ? DelayRow.height + 22 : 0) : 32 + 2 * Space.panelTopBottom)
         .clipped()
         .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
         .contentShape(Rectangle())
@@ -637,14 +686,17 @@ private struct FrontFace: View {
             if showFreq { resetLayout() } else { withAnimation(.spring(duration: 0.45)) { folderExpanded.toggle() } }
         }
         // Opened and then left alone for 5 seconds, the card closes back to its default state.
-        // Any tap inside it starts the 5 seconds again; nothing closes while a list or picker is up.
+        // Any tap inside it starts the 5 seconds again; nothing closes while a list or picker is
+        // up, or while Feel TV's delay is on the card (setting it by ear takes listening: the
+        // tick or the arrow closes it).
         .simultaneousGesture(TapGesture().onEnded { cardTouches += 1 })
         .task(id: "\(folderExpanded)-\(cardTouches)") {
             guard folderExpanded else { return }
             repeat {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
-            } while model.routePickerOpen || FilePicker.somethingOnScreen || model.showTVDelay
+            } while model.routePickerOpen || FilePicker.somethingOnScreen || model.delayOnCard
+                || DelayListener.shared.step != .idle
             withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
         }
         // Feel TV and Bluetooth started together: the card opens on the delay and stays open
@@ -720,8 +772,6 @@ private struct RoutePanel: View {
     var expanded: Bool
     /// Opens the system device list by itself once (from the Live Activity's Bluetooth button).
     @Binding var autoOpen: Bool
-    /// The tick beside Feel TV's delay: set, and the card closes.
-    var onDelaySet: () -> Void = {}
     @State private var trigger = RouteTrigger()
     @Environment(\.screenCorner) private var screen
     var body: some View {
@@ -795,33 +845,63 @@ private struct RoutePanel: View {
                     .accessibilityLabel("Feel TV is open on \(FeelTVLink.shared.connected?.displayName ?? "your Apple TV"). Choose it as the device")
                     .transition(.opacity)
                 }
-                // Feel TV and a Bluetooth device play together: Feel TV waits this long so both
-                // are heard at the same moment (Bluetooth is a little late).
-                if PlayerModel.shared.showTVDelay {
-                    TVDelay(model: PlayerModel.shared, done: onDelaySet)
-                        .transition(.opacity)
-                }
             }
         }
     }
 }
 
-/// Feel TV's delay behind the iPhone, 1 ms a tap; holding a button keeps counting.
-private struct TVDelay: View {
+/// Feel TV's delay, across the open last card while Feel TV and a Bluetooth device play
+/// together: a dial to turn with a thumb (a flick carries it on, like any list on iOS), 1 ms
+/// buttons for the last touch, and Listen, which hears both devices through the microphone
+/// and suggests the value.
+private struct DelayRow: View {
     @Bindable var model: PlayerModel
+    /// A touch here is not a tap on the card or a swipe of it.
+    var onTouch: () -> Void
+    /// The dial started or stopped moving.
+    var turning: (Bool) -> Void
+    /// The tick: the card closes.
     var done: () -> Void
+    static let height: CGFloat = 104
+    @State private var listener = DelayListener.shared
+    @State private var repeatTask: Task<Void, Never>?
+
+    /// "150 ms", or "-80 ms" when the TV plays ahead.
+    static func label(_ ms: Int) -> String { "\(ms) ms" }
+
     var body: some View {
-        VStack(spacing: 4) {
-            Text("Feel TV delay")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Palette.panDim)
-            HStack(spacing: 6) {
-                step(-1, "minus")
-                Text("\(model.tvDelayMs) ms")
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Feel TV delay")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.panDim)
+                Text(Self.label(model.tvDelayMs))
                     .font(.system(size: 13, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Palette.panInk)
-                    .frame(minWidth: 52)
+                Spacer(minLength: 4)
+                Button {
+                    onTouch()
+                    Task { await listener.listen() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: listener.busy ? "waveform" : "ear")
+                            .symbolEffect(.variableColor.iterative, isActive: listener.busy)
+                        Text(listener.busy ? "Listening" : "Listen")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Palette.panInk.opacity(listener.step == .idle ? 1 : 0.6), in: Capsule())
+                }
+                .disabled(listener.step != .idle)
+                .accessibilityLabel("Listen with the microphone and suggest the delay")
+            }
+            HStack(spacing: 6) {
+                step(-1, "minus")
+                DelayDial(model: model, onTouch: onTouch, turning: turning)
+                    .frame(height: 40)
                 step(1, "plus")
                 Button(action: done) {
                     Image(systemName: "checkmark")
@@ -830,37 +910,161 @@ private struct TVDelay: View {
                         .frame(width: 30, height: 30)
                         .background(Palette.panInk, in: Circle())
                 }
-                .accessibilityLabel("Set Feel TV delay")
+                .accessibilityLabel("Done. Close the card")
+            }
+            status
+        }
+        // A touch between the controls is not a tap on the card (which would close it).
+        .contentShape(Rectangle())
+        .onTapGesture { onTouch() }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// What Feel is doing, what it heard, or how to use the row.
+    private var status: some View {
+        Group {
+            switch listener.step {
+            case .asking: Text("Allow the microphone, so Feel can listen.")
+            case .speaker: Text("Listening to your speaker. Hold the iPhone where you listen.")
+            case .tv: Text("Listening to the TV.")
+            case .working: Text("Working it out.")
+            case .idle:
+                if let h = listener.heard {
+                    if abs(h.suggested - model.tvDelayMs) <= 5 {
+                        Text("In step: both reach you together.")
+                    } else {
+                        Button {
+                            onTouch()
+                            withAnimation(.spring(duration: 0.4)) { model.setTVDelay(h.suggested) }
+                        } label: {
+                            (Text("Heard both. ") + Text("Use \(Self.label(h.suggested))").underline().foregroundColor(Palette.panInk))
+                        }
+                        .accessibilityLabel("Use the suggested delay, \(h.suggested) milliseconds")
+                    }
+                } else if let p = listener.problem {
+                    Text(p)
+                } else {
+                    Text("Turn the dial, or let Feel listen and suggest it.")
+                }
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Feel TV delay")
-        .accessibilityValue("\(model.tvDelayMs) milliseconds")
-        .accessibilityAdjustableAction { dir in
-            model.nudgeTVDelay(dir == .increment ? 1 : -1)
-        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(Palette.panDim)
+        .lineLimit(2)
+        .minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
     }
+
+    /// One millisecond a tap; held, ten every tenth of a second.
     private func step(_ d: Int, _ icon: String) -> some View {
         Image(systemName: icon)
             .font(.system(size: 12, weight: .bold))
             .foregroundStyle(Palette.panInk)
             .frame(width: 30, height: 30)
             .background(Palette.btnOff, in: Circle())
-            .onTapGesture { model.nudgeTVDelay(d) }
-            // Held: 10 ms steps every tenth of a second.
+            .contentShape(Circle())
+            .onTapGesture { onTouch(); model.nudgeTVDelay(d) }
             .onLongPressGesture(minimumDuration: 0.4, perform: {}, onPressingChanged: { down in
                 repeatTask?.cancel()
                 guard down else { return }
                 repeatTask = Task {
                     try? await Task.sleep(for: .milliseconds(400))
                     while !Task.isCancelled {
+                        onTouch()
                         model.nudgeTVDelay(d * 10)
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                 }
             })
+            .accessibilityElement()
+            .accessibilityLabel(d > 0 ? "One millisecond more" : "One millisecond less")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.nudgeTVDelay(d) }
     }
-    @State private var repeatTask: Task<Void, Never>?
+}
+
+/// The delay as a ruler under a fixed needle: drag it sideways, or flick it and let it run on
+/// (a real scroll view, so it moves and comes to rest exactly like every list on iOS). A tick
+/// every 10 ms, a taller one every 100, a number every 500. One point of thumb travel is
+/// 2 ms, so the whole six seconds are 3000 points of ruler.
+private struct DelayDial: View {
+    @Bindable var model: PlayerModel
+    var onTouch: () -> Void
+    /// The ruler started or stopped moving (thumb or glide).
+    var turning: (Bool) -> Void
+    /// Points of ruler per millisecond.
+    private let perMs: CGFloat = 0.5
+    @State private var position = ScrollPosition(x: 0)
+    /// The thumb (or its flick) is moving the ruler: the ruler sets the delay. Otherwise the
+    /// delay (the buttons, a suggestion) moves the ruler.
+    @State private var moving = false
+
+    private var range: ClosedRange<Int> { PlayerModel.tvDelayRange }
+    private func x(for ms: Int) -> CGFloat { CGFloat(ms - range.lowerBound) * perMs }
+
+    var body: some View {
+        GeometryReader { geo in
+            let half = geo.size.width / 2
+            ScrollView(.horizontal) {
+                Canvas { ctx, size in
+                    var ms = range.lowerBound
+                    while ms <= range.upperBound {
+                        let px = x(for: ms)
+                        let big = ms % 100 == 0, zero = ms == 0
+                        let h: CGFloat = zero ? 20 : (big ? 14 : 7)
+                        ctx.fill(Path(CGRect(x: px - (zero ? 1 : 0.5), y: size.height - h, width: zero ? 2 : 1, height: h)),
+                                 with: .color(Color(white: zero ? 0.95 : (big ? 0.6 : 0.35))))
+                        if ms % 500 == 0 {
+                            ctx.draw(Text("\(ms)").font(.system(size: 9, weight: .semibold)).foregroundColor(Color(white: 0.55)),
+                                     at: CGPoint(x: px, y: 6))
+                        }
+                        ms += 10
+                    }
+                }
+                .frame(width: x(for: range.upperBound), height: geo.size.height)
+                .padding(.horizontal, half)
+            }
+            .scrollIndicators(.hidden)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, offset in
+                guard moving else { return }
+                model.setTVDelay(range.lowerBound + Int((offset / perMs).rounded()))
+            }
+            .onScrollPhaseChange { _, phase in
+                onTouch()
+                moving = phase != .idle
+                turning(moving)
+                // At rest: exactly on the delay's own mark.
+                if phase == .idle { position.scrollTo(x: x(for: model.tvDelayMs)) }
+            }
+            .onChange(of: model.tvDelayMs) {
+                if !moving { withAnimation(.spring(duration: 0.35)) { position.scrollTo(x: x(for: model.tvDelayMs)) } }
+            }
+            .onAppear { position.scrollTo(x: x(for: model.tvDelayMs)) }
+            .onDisappear { turning(false) }
+            // The needle: the value is what sits under it.
+            .overlay {
+                Capsule().fill(Color.white).frame(width: 2.5, height: geo.size.height - 8)
+                    .shadow(color: .black.opacity(0.6), radius: 2)
+                    .allowsHitTesting(false)
+            }
+            .mask {
+                // The ruler fades out at both ends of the window.
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
+                                       .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+            }
+        }
+        .background(Palette.btnOff.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        // A tick in the hand every 10 ms.
+        .sensoryFeedback(.selection, trigger: model.tvDelayMs / 10)
+        .accessibilityElement()
+        .accessibilityLabel("Feel TV delay")
+        .accessibilityValue("\(model.tvDelayMs) milliseconds")
+        .accessibilityAdjustableAction { dir in
+            model.nudgeTVDelay(dir == .increment ? 10 : -10)
+        }
+    }
 }
 
 /// Holds the hidden system route picker so a normal SwiftUI button can open it.
@@ -1265,8 +1469,8 @@ private struct HoleSeek: View {
 private struct FrequencyGrid: View {
     var grid: [[Int]]
     var progress: Double
-    /// How many lights are on in each of the Volume card's three rows (0...6).
-    var lit: [Int] = [0, 0, 0]
+    /// Which of the Volume card's lights are on, row by row (bit i is light i).
+    var masks: [Int] = [0, 0, 0]
     static let shades: [Color] = [Color(white: 0.13), Color(white: 0.28), Color(white: 0.48), Color(white: 0.72), Color(white: 0.95)]
 
     /// Which light a cell copies: every run of 6 cells in a row is one of the Volume card's
@@ -1308,13 +1512,13 @@ private struct FrequencyGrid: View {
             let px = x0 + CGFloat(min(max(progress, 0), 1)) * used
             // Cells the red line has passed blink with the Volume card's lights, at half brightness.
             let passed = Int((px - x0) / (cell + gap))
-            if passed > 0, lit.contains(where: { $0 > 0 }) {
+            if passed > 0, masks.contains(where: { $0 > 0 }) {
                 ctx.drawLayer { glow in
                     glow.addFilter(.shadow(color: .white.opacity(0.45), radius: cell * 0.7))
                     for c in 0..<min(passed, cols) {
                         for r in 0..<rows {
                             let l = Self.light(column: c, row: r)
-                            guard l.row < lit.count, lit[l.row] > l.index else { continue }
+                            guard l.row < masks.count, masks[l.row] >> l.index & 1 == 1 else { continue }
                             glow.fill(Path(roundedRect: rect(c, r), cornerRadius: cell * 0.25),
                                       with: .color(.white.opacity(0.5)))
                         }
@@ -1341,7 +1545,8 @@ private struct FrequencyGrid: View {
 /// Holes are cut out of the black, never painted, so they always show the blur behind them.
 /// Below zoom 1 (pinching out) the plain pattern grows, up to R times its size.
 private struct LightsScreen: View {
-    var count: Int
+    /// Which of the row's six lights are open (bit i is light i).
+    var mask: Int
     /// The Volume card's three light rows, in screen coordinates.
     var anchor: CGRect
     var zoom: CGFloat = 1
@@ -1350,8 +1555,8 @@ private struct LightsScreen: View {
     var body: some View {
         Canvas { ctx, size in
             let full = Path(CGRect(origin: .zero, size: size))
-            let solid = Image(uiImage: Self.tile(count, solid: true))
-            let marks = Image(uiImage: Self.tile(count, solid: false))
+            let solid = Image(uiImage: Self.tile(mask, solid: true))
+            let marks = Image(uiImage: Self.tile(mask, solid: false))
             let o = anchor == .zero ? CGPoint(x: size.width / 2, y: size.height / 2) : anchor.origin
             let c = anchor == .zero ? o : CGPoint(x: anchor.midX, y: anchor.midY)
             let t = log(zoom) / log(Self.R)
@@ -1397,12 +1602,15 @@ private struct LightsScreen: View {
     /// opaque everywhere except the open lights. Otherwise the marks drawn on the black: the pill's
     /// outline and the closed lights in dark grey, on a clear background.
     @MainActor static var tiles: [Int: UIImage] = [:]
-    @MainActor static func tile(_ count: Int, solid: Bool) -> UIImage {
-        let key = count * 2 + (solid ? 1 : 0)
+    @MainActor static func tile(_ mask: Int, solid: Bool) -> UIImage {
+        let key = mask * 2 + (solid ? 1 : 0)
         if let t = tiles[key] { return t }
+        // Any six lights can be open now (64 patterns): only the recent ones are kept.
+        if tiles.count > 48 { tiles.removeAll() }
         let d: CGFloat = 16, gap: CGFloat = 4, padX: CGFloat = 7, padY: CGFloat = 3, between: CGFloat = 4
         let pillW = 6 * d + 5 * gap + 2 * padX, pillH = d + 2 * padY
-        let open = min(max(count, 0), 6)
+        let open = (0..<6).filter { mask >> $0 & 1 == 1 }
+        let closed = (0..<6).filter { mask >> $0 & 1 == 0 }
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 4
         fmt.opaque = false
@@ -1412,7 +1620,7 @@ private struct LightsScreen: View {
                 UIColor.white.setFill()
                 cg.fill(CGRect(x: 0, y: 0, width: pillW + between, height: pillH + between))
                 cg.setBlendMode(.clear)
-                for i in 0..<open {
+                for i in open {
                     cg.fillEllipse(in: CGRect(x: padX + CGFloat(i) * (d + gap), y: padY, width: d, height: d))
                 }
             } else {
@@ -1421,7 +1629,7 @@ private struct LightsScreen: View {
                 pill.lineWidth = 1
                 pill.stroke()
                 UIColor(white: 0.16, alpha: 1).setFill()
-                for i in open..<6 {
+                for i in closed {
                     cg.fillEllipse(in: CGRect(x: padX + CGFloat(i) * (d + gap), y: padY, width: d, height: d))
                 }
             }
@@ -1477,7 +1685,10 @@ private struct SecondsPicker: View {
 }
 
 private struct Lights: View {
-    var lit: [Int]
+    /// Which lights are on in each row (bit i is light i).
+    var masks: [Int]
+    /// Calm lights fade in and out instead of snapping.
+    var calm = false
     /// Tapping a row opens the full-screen holes that follow that row.
     var onTapRow: (Int) -> Void = { _ in }
     var onFrame: (CGRect) -> Void = { _ in }
@@ -1493,11 +1704,12 @@ private struct Lights: View {
             ForEach(0..<3, id: \.self) { r in
                 HStack(spacing: 4) {
                     ForEach(0..<6, id: \.self) { i in
-                        let on = i < lit[r]
+                        let on = masks[r] >> i & 1 == 1
                         Circle()
                             .fill(on ? Color.white : Palette.ledOff)
                             .shadow(color: on ? .white.opacity(0.8) : .clear, radius: 4)
                             .frame(width: 16, height: 16)
+                            .animation(calm ? .easeInOut(duration: 0.3) : nil, value: on)
                     }
                 }
                 .padding(.vertical, 3)
@@ -2268,7 +2480,8 @@ private struct MirrorSender: ViewModifier {
                     duration: model.duration, loop: model.loop, lit: model.lit, volume: model.volume,
                     flipped: MirrorUI.shared.flipped, litWords: model.litWords,
                     showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV,
-                    onAirPlay: AVAudioRouteCheck.isAirPlay, noteScroll: MirrorUI.shared.noteScroll)
+                    onAirPlay: AVAudioRouteCheck.isAirPlay, noteScroll: MirrorUI.shared.noteScroll,
+                    masks: model.masks)
     }
 
     /// What Feel TV's back side shows: the goal as its heading, then the note.

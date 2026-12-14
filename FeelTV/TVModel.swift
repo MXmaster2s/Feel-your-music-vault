@@ -30,6 +30,8 @@ final class TVModel {
     var current: TimeInterval = 0
     /// The three rows of lights, as in the iPhone's Volume card.
     var lit: [Int] = [0, 0, 0]
+    /// Which lights are on in each row, as the iPhone shows them (nil: fill from the left).
+    var masks: [Int]?
     var phoneConnected = false
     /// The iPhone's screen while both apps are open; nil when no iPhone is connected.
     var mirror: MirrorState?
@@ -51,14 +53,37 @@ final class TVModel {
 
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var connection: NWConnection?
-    @ObservationIgnored private let player = AVPlayer()
+    /// The song is played as one long item: the song laid end to end many times (see
+    /// `longItem`). On loop the player simply runs on into the next copy, with no hand-over
+    /// between items, so the TV keeps its exact place against the iPhone over the song's end
+    /// (two items in a queue lost a fifth of a second there when started for a set moment).
+    @ObservationIgnored private let player: AVQueuePlayer = {
+        let p = AVQueuePlayer()
+        // The sound starts at the exact moment asked for (see `schedule`), never "when ready".
+        p.automaticallyWaitsToMinimizeStalling = false
+        p.actionAtItemEnd = .pause
+        return p
+    }()
+    /// The song's own length, and how many copies of it the playing item holds.
+    @ObservationIgnored private var duration: Double = 0
+    @ObservationIgnored private var durationTime = CMTime.zero
+    @ObservationIgnored private var copies = 1
+    @ObservationIgnored private var songItem: AVPlayerItem?
+    /// Where the song is: the player's time within the copy it is in.
+    private var place: Double {
+        let t = player.currentTime().seconds
+        guard t.isFinite else { return current }
+        return duration > 0 ? t.truncatingRemainder(dividingBy: duration) : t
+    }
+    /// This TV's clock, in seconds (the clock AVPlayer times its sound by).
+    private static var clock: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
     @ObservationIgnored private var file: FileHandle?
     @ObservationIgnored private var fileURL: URL?
     @ObservationIgnored private var expected = 0
     @ObservationIgnored private var received = 0
     @ObservationIgnored private var ready = false
     /// A play request that arrived before the song finished arriving: where, and when it was asked.
-    @ObservationIgnored private var pendingPlay: (position: Double, asked: Date)?
+    @ObservationIgnored private var pendingPlay: (position: Double, asked: Date, at: Double?)?
     /// This TV plays the sound (from the first song the iPhone hands over until it takes it back).
     @ObservationIgnored private var soundSession = false
     /// The music waits for the light to finish when the TV starts playing.
@@ -196,7 +221,7 @@ final class TVModel {
             }
             beginFile(name: m.name ?? "", size: m.size ?? 0)
         case .play:
-            let asked = (position: m.position ?? 0, asked: Date())
+            let asked = (position: m.position ?? 0, asked: Date(), at: m.at)
             if ready { startAfterLight(asked) } else { pendingPlay = asked }
         case .pause:
             pendingPlay = nil
@@ -206,9 +231,27 @@ final class TVModel {
             isPlaying = false
             updateIdle()
         case .seek:
-            if let p = m.position { seek(p) }
+            guard let p = m.position else { break }
+            if isPlaying, let at = m.at { schedule(position: p, at: at) } else { seek(p) }
         case .loop:
             loop = m.loop ?? false
+            applyLoopEnd()
+        case .clock:
+            // Answered at once: the iPhone works out how far the two clocks are apart.
+            if let c = connection { TVFrame.send(TVMessage(kind: .clock, at: Self.clock, t0: m.t0), on: c) }
+        case .sync:
+            guard isPlaying, let p = m.position, let at = m.at else { break }
+            // Where the song should be now against where it is; over a looped song's end the
+            // shorter way round counts.
+            var off = place - (p + (Self.clock - at))
+            if duration > 0 {
+                off = off.truncatingRemainder(dividingBy: duration)
+                if off > duration / 2 { off -= duration }
+                if off < -duration / 2 { off += duration }
+            }
+            if let c = connection { TVFrame.send(TVMessage(kind: .sync, position: off), on: c) }
+            // Out of line by more than 12 ms (clocks drift a little over minutes): step back.
+            if abs(off) > 0.012 { schedule(position: p, at: at) }
         case .volume:
             player.volume = min(max(m.volume ?? 1, 0), 1)
         case .stop:
@@ -228,6 +271,7 @@ final class TVModel {
             mirror = m.mirror
             mirrorAt = Date()
             if let lights = m.mirror?.lit { lit = lights }
+            masks = m.mirror?.masks
         case .note:
             if (m.text ?? "") != note { noteScroll = 0 }
             note = m.text ?? ""
@@ -266,22 +310,83 @@ final class TVModel {
         try? file?.close()
         file = nil
         guard let url = fileURL else { return }
-        let item = AVPlayerItem(url: url)
-        player.replaceCurrentItem(with: item)
+        player.removeAllItems()
+        songItem = nil
+        duration = 0
+        durationTime = .zero
+        copies = 1
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        // The playing item reached its end: the song's end off loop, or (hours in) the last copy.
         endObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reachedEnd() }
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let ended = note.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, let ended, ended === self.songItem else { return }
+                self.reachedEnd()
+            }
         }
-        ready = true
         Task.detached(priority: .utility) { [weak self] in
             let loud = FrequencyMap.envelope(url: url, rate: 50)
             await MainActor.run { self?.envelope = loud }
         }
-        if let p = pendingPlay {
-            pendingPlay = nil
-            startAfterLight(p)
+        Task { [weak self] in
+            let long = await Self.longItem(url)
+            guard let self, self.fileURL == url else { return }
+            self.songItem = long.item
+            self.duration = long.length.seconds
+            self.durationTime = long.length
+            self.copies = long.copies
+            self.player.insert(long.item, after: nil)
+            self.applyLoopEnd(at: 0)
+            self.ready = true
+            if let p = self.pendingPlay {
+                self.pendingPlay = nil
+                self.startAfterLight(p)
+            }
+        }
+    }
+
+    /// The song laid end to end, for about three hours of playing: one item, one timeline, so
+    /// a loop is only the player running on. Opened with exact timing (see `SongItem`). A file
+    /// that cannot be laid out this way plays as it is, and starts again at its end.
+    private static func longItem(_ url: URL) async -> (item: AVPlayerItem, length: CMTime, copies: Int) {
+        let asset = SongItem.asset(url)
+        let whole = (try? await asset.load(.duration)) ?? .zero
+        guard whole.seconds.isFinite, whole.seconds > 0.5,
+              let track = try? await asset.loadTracks(withMediaType: .audio).first,
+              let range = try? await track.load(.timeRange),
+              abs(range.start.seconds) < 0.001, range.duration.seconds > 0.5 else {
+            return (AVPlayerItem(asset: asset), whole.seconds.isFinite ? whole : .zero, 1)
+        }
+        let length = range.duration
+        let comp = AVMutableComposition()
+        guard let into = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return (AVPlayerItem(asset: asset), length, 1)
+        }
+        let n = min(max(Int(3 * 3600 / length.seconds), 2), 600)
+        var made = 0
+        for i in 0..<n {
+            do {
+                try into.insertTimeRange(range, of: track, at: CMTimeMultiply(length, multiplier: Int32(i)))
+                made += 1
+            } catch { break }
+        }
+        guard made >= 2 else { return (AVPlayerItem(asset: asset), length, 1) }
+        return (AVPlayerItem(asset: comp), length, made)
+    }
+
+    /// On loop the long item runs on through its copies; off loop it ends where the copy being
+    /// played ends (`at`: the player's time, when it was just moved there).
+    private func applyLoopEnd(at time: Double? = nil) {
+        guard let item = songItem, duration > 0 else { return }
+        player.actionAtItemEnd = .pause
+        if loop, copies > 1 {
+            item.forwardPlaybackEndTime = .invalid
+        } else {
+            let t = time ?? player.currentTime().seconds
+            let k = min(max(Int(((t.isFinite ? t : 0) + 0.001) / duration), 0), copies - 1)
+            item.forwardPlaybackEndTime = CMTimeMultiply(durationTime, multiplier: Int32(k + 1))
         }
     }
 
@@ -290,39 +395,75 @@ final class TVModel {
 
     /// Plays once the light has finished, from where the iPhone's song is by then (it keeps
     /// running silently on the iPhone, so both stay in step).
-    private func startAfterLight(_ p: (position: Double, asked: Date)) {
+    private func startAfterLight(_ p: (position: Double, asked: Date, at: Double?)) {
         playToken += 1
         let token = playToken
         let wait = playNotBefore.timeIntervalSinceNow
-        guard wait > 0 else { play(from: p.position + Date().timeIntervalSince(p.asked)); return }
+        guard wait > 0 else { play(p); return }
         Task {
             try? await Task.sleep(for: .seconds(wait))
             guard token == playToken else { return }
-            play(from: p.position + Date().timeIntervalSince(p.asked))
+            play(p)
         }
     }
 
-    private func play(from position: Double) {
-        seek(position)
+    private func play(_ p: (position: Double, asked: Date, at: Double?)) {
         try? AVAudioSession.sharedInstance().setActive(true)
-        player.play()
+        if let at = p.at {
+            schedule(position: p.position, at: at)
+        } else {
+            // An iPhone that does not send the moment (an older Feel): from where its song is by now.
+            seek(p.position + Date().timeIntervalSince(p.asked))
+            player.play()
+        }
         isPlaying = true
         startTimer()
         updateIdle()
     }
 
+    /// Plays so that the song is at `position` at the moment `at` on this TV's clock: the sound
+    /// is handed to the player for a moment a fifth of a second from now, with the place the
+    /// song will have reached by then. How long the message took to arrive, and how long the
+    /// player takes to find the place, no longer matter.
+    private func schedule(position: Double, at: Double) {
+        var start = Self.clock + 0.2
+        var place = position + (start - at)
+        if loop, duration > 0 {
+            place = place.truncatingRemainder(dividingBy: duration)
+            if place < 0 { place += duration }
+        } else if place < 0 {
+            // Before the song's beginning: it begins that much later.
+            start -= place
+            place = 0
+        }
+        if duration > 0, place >= duration { return }
+        if let item = player.currentItem, item.status == .readyToPlay {
+            player.setRate(1, time: CMTime(seconds: place, preferredTimescale: 48000),
+                           atHostTime: CMTime(seconds: start, preferredTimescale: 1_000_000_000))
+        } else {
+            seek(place)
+            player.play()
+        }
+        applyLoopEnd(at: place)
+        current = place
+    }
+
     private func seek(_ t: Double) {
-        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 48000), toleranceBefore: .zero, toleranceAfter: .zero)
+        applyLoopEnd(at: t)
         current = t
     }
 
     private func reachedEnd() {
         if loop {
-            player.seek(to: .zero)
+            // The last copy ended (hours in), or a file that plays as it is: from the start.
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            applyLoopEnd(at: 0)
             player.play()
         } else {
             isPlaying = false
-            player.seek(to: .zero)
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            applyLoopEnd(at: 0)
             current = 0
             updateIdle()
         }
@@ -330,7 +471,8 @@ final class TVModel {
 
     private func stop() {
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        player.removeAllItems()
+        songItem = nil
         isPlaying = false
         ready = false
         track = ""
@@ -356,8 +498,7 @@ final class TVModel {
     }
 
     private func tick() {
-        let t = player.currentTime().seconds
-        if t.isFinite { current = t }
+        current = place
         let now = CACurrentMediaTime()
         if isPlaying, !envelope.isEmpty {
             let i = Int(current * 50)
@@ -376,6 +517,7 @@ final class TVModel {
         }
         // Lights come from the iPhone while its updates arrive; otherwise from this TV's own sound.
         guard mirror == nil || Date().timeIntervalSince(lastHeard) > 2 else { return }
+        masks = nil
         let ph = beatStart > 0 && isPlaying ? (now - beatStart) / beatLen : 1
         let next: [Int] = ph >= 1 ? [0, 0, 0] : [
             ph < 0.5 ? 6 : 0,

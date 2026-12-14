@@ -16,6 +16,8 @@ enum LiveFeel {
             lastWidgetState = state
             FeelShared.save(state)
             WidgetCenter.shared.reloadTimelines(ofKind: FeelShared.widgetKind)
+            // The goals widget carries Play/Pause and the volume too.
+            WidgetCenter.shared.reloadTimelines(ofKind: FeelShared.goalsWidgetKind)
         }
         guard !hidden, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let content = ActivityContent(state: state, staleDate: nil)
