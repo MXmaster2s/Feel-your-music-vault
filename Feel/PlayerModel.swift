@@ -207,7 +207,6 @@ final class PlayerModel {
         lastArrival = Date()
         airPlayArrivals += 1
         FeelTVLink.shared.remindIfAppleTVWithoutFeelTV { [weak self] in self?.outputIcon ?? "" }
-        if AVAudioRouteCheck.isAirPlay { FeelTVLink.shared.noticeAirPlayWhileFeelTVOpen() }
         guard !isPlaying else { return }
         Task {
             try? await Task.sleep(for: .milliseconds(900))

@@ -69,6 +69,8 @@ struct MirrorState: Codable, Equatable {
     var showFreq: Bool
     /// The sound plays on the TV (otherwise on the iPhone).
     var soundOnTV: Bool
+    /// The iPhone plays through AirPlay (to this TV, as Feel TV asks); nil from older builds.
+    var onAirPlay: Bool? = nil
 }
 
 /// One TCP connection carries frames: a 4-byte big-endian length, one type byte, then the payload.

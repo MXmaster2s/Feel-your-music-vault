@@ -102,7 +102,7 @@ struct ContentView: View {
     @State private var browseAfterSearch = false
     /// Goes up when the Live Activity's Bluetooth button opens the app: shows the device list.
     @State private var routeRequest = 0
-    /// Where the "Playing on" button (or the Bluetooth button) is; the AirPlay light starts there.
+    /// Where the device button (marked Feel TV) is; the AirPlay light starts there.
     @State private var routeFrame: CGRect = .zero
     @Environment(\.scenePhase) private var scenePhase
     /// The parts fly in once per launch, after the intro.
@@ -321,13 +321,12 @@ private struct FrontFace: View {
     @State private var folderExpanded = false
     /// Taps inside the last card; each one restarts its 5-second close.
     @State private var cardTouches = 0
-    @State private var showRoutes = false
     /// The card was opened with the gear: the gear stays as a small back button in its corner.
     @State private var openedByGear = false
     @Environment(\.screenCorner) private var screen
     /// The bottom card's buttons are all dark except the one tapped last, which is white.
     /// Every launch starts on the folder / "Open file" button.
-    private enum BottomButton { case folder, mp3, bluetooth }
+    private enum BottomButton { case folder, mp3 }
     @State private var lastTapped: BottomButton = .folder
     /// After the song list has been used once, the folder button opens the picker directly.
     @State private var usedFileList = false
@@ -371,7 +370,6 @@ private struct FrontFace: View {
     private func resetLayout() {
         withAnimation(.spring(duration: 0.45)) {
             showFreq = false
-            showRoutes = false
             folderExpanded = false
         }
     }
@@ -523,26 +521,22 @@ private struct FrontFace: View {
     }
 
     /// Opens at 3x (46 → 138 pt) with labels; shrinks once a folder or file is chosen.
-    /// Tapping the card's empty space grows or shrinks it. The Bluetooth button (last column)
-    /// slides a device panel into the card's right half and pushes the buttons into the left half.
+    /// Tapping the card's empty space grows or shrinks it. The device button (captioned Feel TV)
+    /// opens the system list of AirPlay and Bluetooth devices.
     private var folder: some View {
         HStack(alignment: .top, spacing: 10) {
-            HStack(alignment: .top, spacing: showRoutes ? 6 : 18) {
+            HStack(alignment: .top, spacing: 12) {
                 folderItem
                 pickItem(icon: "music.note", filled: lastTapped == .mp3, label: "Pick an MP3 file") {
                     lastTapped = .mp3
                     pick(false)
                 }
-                bluetoothItem
-            }
-            .frame(maxWidth: .infinity)
-            if showRoutes {
                 RoutePanel(name: model.outputName, icon: model.outputIcon, expanded: folderExpanded,
                            autoOpen: $autoOpenRoutes)
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onRouteFrame($0) }
                     .frame(maxWidth: .infinity)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+            .frame(maxWidth: .infinity)
             if !folderExpanded || openedByGear {
                 // The gear opens the card and turns into a small back button in the column's
                 // top-right corner; that button always closes the card again. A card opened any
@@ -578,11 +572,9 @@ private struct FrontFace: View {
         .contentShape(Rectangle())
         .onChange(of: folderExpanded) { if !folderExpanded { openedByGear = false } }
         .onChange(of: routeRequest) {
-            lastTapped = .bluetooth
             withAnimation(.spring(duration: 0.45)) {
                 showFreq = false
                 folderExpanded = true
-                showRoutes = true
             }
             autoOpenRoutes = true
         }
@@ -592,34 +584,31 @@ private struct FrontFace: View {
         // Opened and then left alone for 5 seconds, the card closes back to its default state.
         // Any tap inside it starts the 5 seconds again; nothing closes while a list or picker is up.
         .simultaneousGesture(TapGesture().onEnded { cardTouches += 1 })
-        .task(id: "\(folderExpanded)-\(showRoutes)-\(cardTouches)") {
-            guard folderExpanded || showRoutes else { return }
+        .task(id: "\(folderExpanded)-\(cardTouches)") {
+            guard folderExpanded else { return }
             repeat {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
             } while model.routePickerOpen || FilePicker.somethingOnScreen
-            withAnimation(.spring(duration: 0.45)) {
-                folderExpanded = false
-                showRoutes = false
-            }
+            withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
         }
         .onChange(of: model.loadCount) {
             withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
         }
     }
 
-    private var itemWidth: CGFloat { showRoutes ? 44 : 58 }
+    private let itemWidth: CGFloat = 58
 
     private func caption(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: showRoutes ? 10 : 13, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold))
             .multilineTextAlignment(.center)
             .foregroundStyle(Palette.panDim)
             // Never wider than its column (two lines at most), so opening or closing a panel
             // can never make the row wider than the screen and shift the whole app sideways.
             .lineLimit(2)
             .minimumScaleFactor(0.8)
-            .frame(width: showRoutes ? 52 : itemWidth + 26)
+            .frame(width: itemWidth + 26)
             .fixedSize(horizontal: false, vertical: true)
             .transition(.opacity)
             .accessibilityHidden(true)
@@ -690,32 +679,11 @@ private struct FrontFace: View {
             }
         }
     }
-
-    private var bluetoothItem: some View {
-        VStack(spacing: 8) {
-            Button {
-                lastTapped = .bluetooth
-                withAnimation(.spring(duration: 0.45)) { showRoutes.toggle() }
-            } label: {
-                let on = lastTapped == .bluetooth
-                BluetoothGlyph()
-                    .stroke(on ? Color.black : Palette.panInk,
-                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                    .frame(width: 9, height: 16)
-                    .frame(width: itemWidth, height: 32)
-                    .background(on ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
-                    .overlay(screenRounded(screen, inset: Inset.button).stroke(on ? Palette.panInk : Palette.btnOff))
-            }
-            .accessibilityLabel("Choose Bluetooth device")
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { if !showRoutes { onRouteFrame($0) } }
-            .accessibilityAddTraits(showRoutes ? .isSelected : [])
-            if folderExpanded { caption("Bluetooth") }
-        }
-    }
 }
 
-/// The right-half panel: the device playing now. Tapping it opens the system list of
-/// Bluetooth and AirPlay devices, which is the only way iOS lets an app change the output.
+/// The last button, captioned Feel TV: the device playing now. Tapping it opens the system list
+/// of Bluetooth and AirPlay devices (choose the Apple TV to hear Feel there), which is the only
+/// way iOS lets an app change the output.
 private struct RoutePanel: View {
     var name: String
     var icon: String
@@ -742,37 +710,17 @@ private struct RoutePanel: View {
                 .background(Palette.panInk, in: screenRounded(screen, inset: Inset.button))
             }
             .background(RoutePicker(trigger: trigger).frame(width: 1, height: 1).opacity(0.02))
-            .accessibilityLabel("Playing on \(name). Choose device")
+            .accessibilityLabel("Feel TV. Playing on \(name). Choose device")
             .task(id: autoOpen) {
                 guard autoOpen else { return }
                 try? await Task.sleep(for: .milliseconds(600))
                 trigger.show()
                 autoOpen = false
             }
-            // Apple TVs where Feel TV is open: tap to play the song there (tap again to come back).
             if expanded {
-                ForEach(FeelTVLink.shared.tvs) { tv in
-                    let on = FeelTVLink.shared.connected == tv && FeelTVLink.shared.soundOnTV
-                    Button { FeelTVLink.shared.toggle(tv) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "appletv.fill").font(.system(size: 12))
-                            Text(on ? "On Feel TV" : "Feel TV")
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(on ? Color.black : Palette.panInk)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .frame(maxWidth: .infinity)
-                        .background(on ? Palette.panInk : Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
-                    }
-                    .accessibilityLabel(on ? "Playing on Feel TV, \(tv.displayName). Tap to play on the iPhone again" : "Play on Feel TV, \(tv.displayName)")
-                }
-            }
-            if expanded {
-                // Same size, weight, colour and line as the "Bluetooth" caption beside it.
-                Text("Playing on")
-                    .font(.system(size: 10, weight: .semibold))
+                // Same size, weight, colour and line as the captions beside it.
+                Text("Feel TV")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.panDim)
                     .accessibilityHidden(true)
             }
@@ -1590,7 +1538,8 @@ private struct MirrorSender: ViewModifier {
                     position: exact ? model.current : model.current.rounded(.down),
                     duration: model.duration, loop: model.loop, lit: model.lit, volume: model.volume,
                     flipped: MirrorUI.shared.flipped, litWords: model.litWords,
-                    showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV)
+                    showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV,
+                    onAirPlay: AVAudioRouteCheck.isAirPlay)
     }
 
     static func sendAll(_ model: PlayerModel) {

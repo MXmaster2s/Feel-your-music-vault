@@ -187,10 +187,13 @@ struct TVMirror: View {
             // than show a screen that looks frozen.
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 if ctx.date.timeIntervalSince(model.lastHeard) <= 4, !model.isPlaying, let m = model.mirror {
-                    TVHint(text: m.isPlaying
-                           ? "Playing on your iPhone. To hear it on this TV, tap Feel TV in the last card of Feel."
-                           : "Press Play/Pause on this remote, or play a song in Feel on your iPhone.")
-                        .padding(.bottom, 30)
+                    if !m.isPlaying {
+                        TVHint(text: "Press Play/Pause on this remote, or play a song in Feel on your iPhone.")
+                            .padding(.bottom, 30)
+                    } else if m.onAirPlay == false {
+                        TVHint(text: "Playing on your iPhone. To hear it here, tap Feel TV in Feel and choose this Apple TV.")
+                            .padding(.bottom, 30)
+                    }
                 } else if ctx.date.timeIntervalSince(model.lastHeard) > 4 && !model.isPlaying {
                     Text("Reconnecting to Feel on your iPhone…")
                         .font(.system(size: 26, weight: .semibold))
@@ -412,11 +415,11 @@ struct TVInstructions: View {
     }
     private var steps: [String] {
         connected
-            ? ["Play a song in Feel on your iPhone, or press Play/Pause on this remote.",
-               "To hear it on this TV, tap Feel TV in the last card of Feel."]
+            ? ["In Feel on your iPhone, tap Feel TV in the last card and choose this Apple TV.",
+               "Play a song in Feel, or press Play/Pause on this remote."]
             : ["Open Feel on your iPhone, on the same Wi-Fi as this Apple TV.",
-               "Play a song.",
-               "To hear it on this TV, tap Feel TV in the last card of Feel."]
+               "Tap Feel TV in the last card and choose this Apple TV.",
+               "Play a song."]
     }
 }
 

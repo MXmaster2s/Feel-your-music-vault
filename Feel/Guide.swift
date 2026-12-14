@@ -21,7 +21,8 @@ enum Guide {
 
     ## Speakers and TVs
 
-    • The Bluetooth button shows where the song is playing. Tap Playing on to choose a speaker, HomePod or Apple TV.
+    • The button marked Feel TV in the last card shows where the song is playing. Tap it to choose a speaker, HomePod or Apple TV.
+    • Choose your Apple TV with Feel open on it, and the TV shows the record and lights with the song.
     • Hold your iPhone near a HomePod to hand the song over.
     • The Volume line sets the loudness of whatever Feel is playing on.
 

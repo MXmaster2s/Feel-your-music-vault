@@ -11,7 +11,7 @@ Website: [feelmusic.app](https://feelmusic.app)
 - **Notes.** Turn the card over to read the song's note; its words light up as the song plays.
 - **Speakers and TVs.** Send the song to AirPlay speakers, HomePod and Apple TV (AirPlay 2), or hold the iPhone near a HomePod to hand it over. The Volume line sets the loudness of whatever Feel plays on.
 - **Outside the app.** A Live Activity in the Dynamic Island and on the Lock Screen, Home Screen widgets (medium and large) with Play/Pause, loop and volume, Now Playing artwork for the Lock Screen and Apple TV, and a daily reminder.
-- **Feel TV (Apple TV).** While Feel is open on the iPhone and on an Apple TV on the same Wi-Fi, the TV copies the iPhone's screen: the record, time, loop, lights, frequency grid, and the note side with its words lighting up. Tap **Feel TV** in the last card to play the song on the TV itself, after a light rises on the TV screen. The Apple TV remote plays and pauses, moves 10 seconds, turns the card over and turns loop on and off.
+- **Feel TV (Apple TV).** While Feel is open on the iPhone and on an Apple TV on the same Wi-Fi, the TV copies the iPhone's screen: the record, time, loop, lights, frequency grid, and the note side with its words lighting up. To hear the song on the TV, tap the device button marked **Feel TV** in the last card and choose the Apple TV; a light rises on the TV screen as the music starts. The Apple TV remote plays and pauses, moves 10 seconds, turns the card over and turns loop on and off.
 - **Subscription.** A monthly subscription with a 7-day free trial, through the App Store.
 
 ## Build it

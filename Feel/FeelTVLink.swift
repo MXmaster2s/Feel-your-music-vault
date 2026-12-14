@@ -201,21 +201,6 @@ final class FeelTVLink {
 
     // MARK: Notices
 
-    /// Mom's Room was picked in the AirPlay list while Feel TV is open on it: AirPlay uses Apple's
-    /// own player on the TV (Feel cannot take AirPlay back), so Feel says how to play on Feel TV.
-    func noticeAirPlayWhileFeelTVOpen() {
-        guard let tv = connected, !soundOnTV else { return }
-        Task {
-            let center = UNUserNotificationCenter.current()
-            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Feel TV is open on \(tv.displayName)"
-            content.body = "To play there with the light, tap Feel TV in the last card of Feel. AirPlay plays through Apple's own player instead."
-            content.sound = .default
-            try? await center.add(UNNotificationRequest(identifier: "feel.tv.airplay", content: content, trigger: nil))
-        }
-    }
-
     // MARK: The reminder to open Feel TV
 
     /// Sound was just sent to an AirPlay device. Five seconds later, if it went to an Apple TV

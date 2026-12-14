@@ -13,7 +13,10 @@ final class TVModel {
     var track = ""
     var isPlaying = false
     /// Goes up each time the light from the iPhone arrives: the screen glows.
-    var glow = 0
+    var glow = 0 { didSet { lastGlow = Date() } }
+    @ObservationIgnored private var lastGlow = Date.distantPast
+    /// The fresh-start light plays 2 s after launch; no second light right on top of it.
+    @ObservationIgnored private let startedAt = Date()
     /// Seconds into the song, for the turning record.
     var current: TimeInterval = 0
     /// The three rows of lights, as in the iPhone's Volume card.
@@ -182,6 +185,13 @@ final class TVModel {
             soundSession = false
             stop()
         case .mirror:
+            // Music starts on the iPhone (a new song, or play after a pause): the light plays
+            // here first. AirPlay brings the sound a second or two later, so the light leads it.
+            if let new = m.mirror, new.isPlaying, !soundSession,
+               mirror == nil || mirror?.isPlaying == false || mirror?.track != new.track,
+               Date().timeIntervalSince(lastGlow) > 2, Date().timeIntervalSince(startedAt) > 2.5 {
+                glow += 1
+            }
             mirror = m.mirror
             mirrorAt = Date()
             if let lights = m.mirror?.lit { lit = lights }
