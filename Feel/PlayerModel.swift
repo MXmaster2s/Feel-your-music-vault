@@ -46,9 +46,27 @@ final class PlayerModel {
     static let goalLimit = 100
     /// Goes up each time the song reaches its end (and starts again on loop).
     var loopsCompleted = 0
+    /// A goal set before the current one: the list under step 3, newest first.
+    struct PastGoal: Codable, Identifiable, Hashable {
+        var id = UUID()
+        var text: String
+        var date: Date
+    }
+    var pastGoals: [PastGoal] = (UserDefaults.standard.data(forKey: "feel.pastGoals")
+        .flatMap { try? JSONDecoder().decode([PastGoal].self, from: $0) }) ?? [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(pastGoals), forKey: "feel.pastGoals") }
+    }
+    func removePastGoal(_ g: PastGoal) { pastGoals.removeAll { $0.id == g.id } }
+
     func setGoal(_ text: String) {
+        let old = goal
         goal = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.goalLimit))
         if !goal.isEmpty { loop = true }
+        // A new goal sends the old one to the past.
+        if !old.isEmpty && old != goal {
+            pastGoals.insert(PastGoal(text: old, date: Date()), at: 0)
+            if pastGoals.count > 50 { pastGoals.removeLast(pastGoals.count - 50) }
+        }
     }
 
     var loop = false {
@@ -526,8 +544,10 @@ final class PlayerModel {
     }
 
     /// One of Rohit's songs, bought in Feel: plays on loop, as the purchase promises.
-    func playOriginal(_ url: URL) {
+    func playOriginal(_ url: URL, note: String) {
         openAudio(url)
+        lyrics = note
+        revealedWords = 0
         loop = true
         if !isPlaying { togglePlay() }
     }

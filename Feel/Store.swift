@@ -17,13 +17,23 @@ final class Store {
     struct Original: Identifiable, Hashable {
         let id: String
         let title: String
+        /// The song's file name inside Originals/ (without .m4a); its note has the same name (.md).
+        let file: String
         /// The file inside the app, or nil when this build does not carry it.
-        var url: URL? { Bundle.main.url(forResource: title, withExtension: "m4a", subdirectory: "Originals") }
+        var url: URL? { Bundle.main.url(forResource: file, withExtension: "m4a", subdirectory: "Originals") }
+        /// What "hear the lyrics" shows for this song: Rohit's note about the film it scores.
+        var note: String {
+            Bundle.main.url(forResource: file, withExtension: "md", subdirectory: "Originals")
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        }
     }
     static let originals: [Original] = [
-        .init(id: "fyi.roh.feel.song.sunlight_through_the_trees", title: "Sunlight Through the Trees"),
-        .init(id: "fyi.roh.feel.song.ascend_through_knowing", title: "Ascend Through Knowing"),
-        .init(id: "fyi.roh.feel.song.mirror_of_nobility", title: "Mirror of Nobility"),
+        .init(id: "fyi.roh.feel.song.sunlight_through_the_trees", title: "Sunlight Through the Trees",
+              file: "Sunlight Through the Trees"),
+        // Product ID kept from its first name, Ascend Through Knowing (IDs never change).
+        .init(id: "fyi.roh.feel.song.ascend_through_knowing", title: "Spark your curiosity, think like a child.",
+              file: "Spark your curiosity, think like a child"),
+        .init(id: "fyi.roh.feel.song.mirror_of_nobility", title: "Mirror of Nobility", file: "Mirror of Nobility"),
     ]
     /// The songs this build carries.
     static var originalsInApp: [Original] { originals.filter { $0.url != nil } }

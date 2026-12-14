@@ -38,13 +38,13 @@
       "internalID": "5ONG0001",
       "localizations": [
         {
-          "description": "Rohit's song, yours to loop in Feel for life",
-          "displayName": "Ascend Through Knowing",
+          "description": "Think like a child. Yours to loop for life",
+          "displayName": "Spark your curiosity",
           "locale": "en_US"
         }
       ],
       "productID": "fyi.roh.feel.song.ascend_through_knowing",
-      "referenceName": "Song: Ascend Through Knowing",
+      "referenceName": "Song: Spark your curiosity",
       "type": "NonConsumable"
     },
     {

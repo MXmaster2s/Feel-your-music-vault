@@ -246,7 +246,16 @@ struct ContentView: View {
         }) {
             SongSearch(tracks: model.folderTracks, current: model.currentTrack,
                        choose: { model.openTrack($0, play: true) },
-                       playOriginal: { model.playOriginal($0) },
+                       playOriginal: { song in
+                           if let url = song.url { model.playOriginal(url, note: song.note) }
+                       },
+                       bought: { song in
+                           // Just bought: it plays, and the card turns to "set your goal", ready to type.
+                           if let url = song.url { model.playOriginal(url, note: song.note) }
+                           MirrorUI.shared.backPage = .goal
+                           flipped = true
+                           MirrorUI.shared.goalFocusRequests += 1
+                       },
                        pauseMain: { if model.isPlaying { model.togglePlay() } },
                        browse: { browseAfterSearch = true })
         }
@@ -795,7 +804,9 @@ private struct SongSearch: View {
     var tracks: [URL]
     var current: URL?
     var choose: (URL) -> Void
-    var playOriginal: (URL) -> Void
+    var playOriginal: (Store.Original) -> Void
+    /// A song just bought (plays it and opens "set your goal").
+    var bought: (Store.Original) -> Void
     var pauseMain: () -> Void
     var browse: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -875,7 +886,7 @@ private struct SongSearch: View {
         HStack(spacing: 12) {
             if owned {
                 Button {
-                    if let url = song.url { playOriginal(url) }
+                    playOriginal(song)
                     dismiss()
                 } label: {
                     HStack {
@@ -906,9 +917,9 @@ private struct SongSearch: View {
                             buying = song.id
                             let done = await store.purchase(product)
                             buying = nil
-                            if done, let url = song.url {
-                                playOriginal(url)
+                            if done {
                                 dismiss()
+                                bought(song)
                             }
                         }
                     } label: {
@@ -1588,6 +1599,8 @@ private struct BackFace: View {
     @State private var manage = false
     @State private var draft = ""
     @State private var example = 0
+    /// The two tips shown once a goal is set with Enter.
+    @State private var showTips = false
     @FocusState private var editing: Bool
     private var page: MirrorUI.BackPage { MirrorUI.shared.backPage }
     var body: some View {
@@ -1608,6 +1621,7 @@ private struct BackFace: View {
                         VStack(alignment: .leading, spacing: 18) {
                             goalField
                             steps
+                            pastGoals
                         }
                     } else {
                         MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text, lit: lit)
@@ -1632,9 +1646,10 @@ private struct BackFace: View {
             }
             .padding(Space.insideCard)
         }
+        .overlay(alignment: .topLeading) { if showTips { tips } }
         .contentShape(Rectangle())
         // A tap outside the field turns the card back (and puts the keyboard away).
-        .onTapGesture { if editing { save() } else { flip() } }
+        .onTapGesture { showTips = false; if editing { save() } else { flip() } }
         // Works over the scrolling text too.
         .gesture(SideSwipe(onSwipe: { save(); flip() }))
         .manageSubscriptionsSheet(isPresented: $manage)
@@ -1664,6 +1679,7 @@ private struct BackFace: View {
     private var pageButton: some View {
         Button {
             save()
+            showTips = false
             withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = page == .goal ? .lyrics : .goal }
         } label: {
             Image(systemName: page == .goal ? "quote.bubble" : "target")
@@ -1707,7 +1723,7 @@ private struct BackFace: View {
                 .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .onChange(of: draft) {
                     // A return ends the goal (the field grows over lines, but a goal is one line).
-                    if draft.contains("\n") { draft = draft.replacingOccurrences(of: "\n", with: ""); save(); return }
+                    if draft.contains("\n") { draft = draft.replacingOccurrences(of: "\n", with: ""); submit(); return }
                     if draft.count > PlayerModel.goalLimit { draft = String(draft.prefix(PlayerModel.goalLimit)) }
                 }
                 .accessibilityLabel("Your goal")
@@ -1752,6 +1768,100 @@ private struct BackFace: View {
         editing = false
         model.setGoal(draft)
         draft = model.goal
+    }
+
+    /// Enter on the keyboard: the goal is set, the song starts only if it is not already
+    /// playing (never from the beginning again), and the card shows the song's lyrics with
+    /// two tips: back to the goal, and back to the player.
+    private func submit() {
+        save()
+        guard !model.goal.isEmpty else { return }
+        if !model.isPlaying && model.duration > 0 { model.togglePlay() }
+        withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = .lyrics }
+        withAnimation(.easeOut(duration: 0.3).delay(0.35)) { showTips = true }
+        Task {
+            try? await Task.sleep(for: .seconds(7))
+            withAnimation(.easeOut(duration: 0.3)) { showTips = false }
+        }
+    }
+
+    /// Two small notes under the top left symbol: where the goal is, and how to reach the player.
+    private var tips: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Tip(text: "Tap \(Image(systemName: "target")) to flip to set your goal")
+            Tip(text: "Tap the card to flip to the Feel player", arrow: false)
+        }
+        .padding(.top, Space.insideCard + 40)
+        .padding(.leading, Space.insideCard - 4)
+        .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topLeading)))
+        .allowsHitTesting(false)
+    }
+
+    /// Goals set before the current one, newest first; each can be removed.
+    @ViewBuilder private var pastGoals: some View {
+        if !model.pastGoals.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Past goals")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Palette.ink)
+                ForEach(model.pastGoals) { g in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(g.text)
+                                .font(.system(size: 15))
+                                .foregroundStyle(Palette.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(g.date.formatted(date: .abbreviated, time: .shortened))
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.soft.opacity(0.7))
+                        }
+                        Spacer(minLength: 0)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) { model.removePastGoal(g) }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(Palette.soft.opacity(0.6))
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove past goal: \(g.text)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A small dark note with an arrow pointing up at what it is about.
+private struct Tip: View {
+    var text: LocalizedStringKey
+    var arrow = true
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if arrow {
+                Triangle().fill(Palette.ink).frame(width: 14, height: 7).padding(.leading, 14)
+            }
+            Text(text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.onInk)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Palette.ink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+    }
+}
+
+private struct Triangle: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 
