@@ -119,13 +119,13 @@ struct ContentView: View {
     /// The parts fly in once per launch, after the intro.
     @State private var arrived = false
     @State private var launched = false
-    /// The bought song's film: how far the screen is pulled down, and whether it is open.
+    /// The song's film: how far the screen is pulled down (1: the black hole has the whole
+    /// screen), whether it is open, and whether the film itself is showing.
     @State private var filmPull: CGFloat = 0
     @State private var filmOpen = false
-    /// The song playing is a bought song with its film in Feel.
-    private var hasFilm: Bool {
-        Store.originalsInApp.contains { $0.video != nil && $0.url?.lastPathComponent == model.currentTrack?.lastPathComponent }
-    }
+    @State private var filmShown = false
+    /// The song playing has a film (a bought song's own, or a same-name video in the Music Vault).
+    private var hasFilm: Bool { model.currentFilm != nil }
 
     var body: some View {
         ZStack {
@@ -151,6 +151,10 @@ struct ContentView: View {
             .animation(.spring(duration: 0.6), value: flipped)
             .padding(.horizontal, Inset.card)
             .padding(.vertical, 8)
+            // Pulled towards the white hole at the bottom while the black hole comes down.
+            .scaleEffect(1 - 0.14 * min(max(filmPull, -0.2), 1), anchor: .bottom)
+            .offset(y: 46 * min(max(filmPull, -0.2), 1))
+            .brightness(-0.25 * Double(min(max(filmPull, 0), 1)))
 
             if let row = lightsRow {
                 ZStack {
@@ -198,35 +202,34 @@ struct ContentView: View {
                 .allowsHitTesting(false)
                 .zIndex(3)
 
-            if filmPull > 0 || filmOpen {
-                SongFilm(model: model, pull: filmPull, open: filmOpen) {
-                    // Back into the island: the screen shrinks to a small black island, then it is gone.
-                    withAnimation(.spring(duration: 0.45, bounce: 0.05)) { filmOpen = false; filmPull = 0.2 }
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(420))
-                        withAnimation(.easeIn(duration: 0.25)) { filmPull = 0.001 }
-                        try? await Task.sleep(for: .milliseconds(260))
-                        filmPull = 0
-                    }
-                }
+            BlackHole(pull: filmPull)
                 .zIndex(4)
+            if filmOpen, let url = model.currentFilm {
+                SongFilm(model: model, url: url, shown: filmShown, close: closeFilm)
+                    .zIndex(5)
             }
         }
-        // A bought song with its film: pull the screen down from its top half.
-        .simultaneousGesture(DragGesture(minimumDistance: 15, coordinateSpace: .global)
+        // A song with a film: pull the screen down (from its top half) to open it.
+        .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .onChanged { g in
                 guard hasFilm, !flipped, lightsRow == nil, !filmOpen,
                       g.startLocation.y < 420, g.translation.height > 0,
                       abs(g.translation.height) > abs(g.translation.width) else { return }
+                let raw = g.translation.height / PullPhysics.threshold
+                // Past the line, the screen resists: the black hole has already won.
+                let p = raw < 1 ? raw : 1 + (raw - 1) * 0.15
+                if (filmPull < 1) != (p < 1) { UIImpactFeedbackGenerator(style: p >= 1 ? .medium : .light).impactOccurred() }
                 var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { filmPull = g.translation.height / 260 }
+                withTransaction(t) { filmPull = p }
             }
-            .onEnded { g in
-                guard filmPull > 0 else { return }
-                withAnimation(.spring(duration: 0.6, bounce: 0.08)) {
-                    if filmPull > 0.45 { filmOpen = true } else { filmPull = 0 }
+            .onEnded { _ in
+                guard filmPull > 0, !filmOpen else { return }
+                if filmPull >= 1 { openFilm() }
+                else {
+                    // Not far enough: everything springs back, overshooting a little, like an
+                    // elastic wave.
+                    withAnimation(.interpolatingSpring(stiffness: 170, damping: 10)) { filmPull = 0 }
                 }
-                if filmOpen || filmPull > 0.45 { filmPull = 0 }
             })
         // Feel's Live Activity: started while the app is open, so going to the Home Screen
         // closes the app into the Dynamic Island (and puts it on the Lock Screen and in
@@ -303,6 +306,27 @@ struct ContentView: View {
 }
 
 extension ContentView {
+    /// The black hole takes the rest of the screen; only then the film opens from the centre.
+    fileprivate func openFilm() {
+        withAnimation(.easeOut(duration: 0.28)) { filmPull = 1 }
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            filmOpen = true
+            withAnimation(.spring(duration: 0.6, bounce: 0.12)) { filmShown = true }
+        }
+    }
+
+    /// The same motion backwards: the film closes to the centre, then the black hole goes back
+    /// up into the island and the cards spring back from the white hole.
+    fileprivate func closeFilm() {
+        withAnimation(.easeIn(duration: 0.32)) { filmShown = false }
+        Task {
+            try? await Task.sleep(for: .milliseconds(340))
+            filmOpen = false
+            withAnimation(.interpolatingSpring(stiffness: 120, damping: 14)) { filmPull = 0 }
+        }
+    }
+
     /// Hides the parts at once, then springs them into place.
     /// Files, opening in the music folder: a folder becomes the music folder; an MP3 starts playing.
     private func openPicker(_ folder: Bool) {
@@ -585,8 +609,8 @@ private struct FrontFace: View {
     /// system list of AirPlay and Bluetooth devices; a Feel TV button appears under it while
     /// Feel TV is open.
     private var folder: some View {
-        HStack(alignment: .top, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: folderExpanded ? 6 : 10) {
+            HStack(alignment: .top, spacing: folderExpanded ? 6 : 12) {
                 folderItem
                 pickItem(icon: "music.note", filled: lastTapped == .mp3, label: "Pick an MP3 file") {
                     lastTapped = .mp3
@@ -678,8 +702,9 @@ private struct FrontFace: View {
             // Never wider than its column (two lines at most), so opening or closing a panel
             // can never make the row wider than the screen and shift the whole app sideways.
             .lineLimit(2)
-            .minimumScaleFactor(0.8)
-            .frame(width: itemWidth + 26)
+            .minimumScaleFactor(0.7)
+            // Narrow, so the device column on the right has room for its names.
+            .frame(width: itemWidth + 8)
             .fixedSize(horizontal: false, vertical: true)
             .transition(.opacity)
             .accessibilityHidden(true)
@@ -785,7 +810,13 @@ private struct RoutePanel: View {
                 // Only while Feel knows Feel TV is open on an Apple TV: opens the same device
                 // list, where that Apple TV is chosen.
                 if !FeelTVLink.shared.tvs.isEmpty || FeelTVLink.shared.connected != nil {
-                    Button { trigger.show() } label: {
+                    // On Bluetooth, Feel TV plays along with its own copy; otherwise the device
+                    // list opens, where the Apple TV is chosen.
+                    Button {
+                        if PlayerModel.shared.onBluetooth && FeelTVLink.shared.connected != nil {
+                            withAnimation(.spring(duration: 0.4)) { PlayerModel.shared.playAlongNow() }
+                        } else { trigger.show() }
+                    } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "appletv.fill").font(.system(size: 12))
                             Text("Feel TV").font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5)
@@ -1568,7 +1599,8 @@ private struct Disk: View {
 private struct MarkdownText: View {
     var source: String
     var lit: Int? = nil
-    /// Follow the Eye Tracking pointer (the eye on hear the lyrics); off: no next-word highlight.
+    /// Follow the Eye Tracking pointer: on by itself whenever Eye Tracking (or any pointer) is
+    /// on, since only then does the note receive hover.
     var follow = false
 
     struct Line: Identifiable {
@@ -1880,11 +1912,7 @@ private struct BackFace: View {
                 .foregroundStyle(Palette.ink)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
-                    HStack(spacing: 0) {
-                        pageButton
-                        if page == .lyrics { eyeButton }
-                    }
-                    .offset(x: -8)
+                    pageButton.offset(x: -8)
                 }
                 .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
                 .arrive()
@@ -1898,7 +1926,7 @@ private struct BackFace: View {
                         }
                     } else {
                         MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text, lit: lit,
-                                     follow: MirrorUI.shared.eyeHighlight)
+                                     follow: true)
                             .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
@@ -1946,28 +1974,6 @@ private struct BackFace: View {
                 withAnimation(.easeInOut(duration: 0.4)) { example += 1 }
             }
         }
-    }
-
-    @State private var eyeHelp = false
-
-    /// Beside it on hear the lyrics: a tap turns the next-word highlight (which follows Apple's
-    /// Eye Tracking) on or off, here only; holding shows how to turn Eye Tracking itself on or off.
-    private var eyeButton: some View {
-        let on = MirrorUI.shared.eyeHighlight
-        return Image(systemName: on ? "eye" : "eye.slash")
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Palette.ink)
-            .frame(width: 36, height: 36)
-            .contentShape(Rectangle())
-            .onTapGesture { MirrorUI.shared.eyeHighlight.toggle() }
-            .onLongPressGesture(minimumDuration: 0.5) { eyeHelp = true }
-            .accessibilityElement()
-            .accessibilityLabel("Next-word highlight")
-            .accessibilityValue(on ? "On" : "Off")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { MirrorUI.shared.eyeHighlight.toggle() }
-            .accessibilityAction(named: "Eye Tracking settings") { eyeHelp = true }
-            .sheet(isPresented: $eyeHelp) { EyeTrackingHelp() }
     }
 
     /// Top left: from the goal to the lyrics, and back.
@@ -2023,15 +2029,26 @@ private struct BackFace: View {
                 }
                 .accessibilityLabel("New goal")
                 .disabled(full)
+                .opacity(full ? 0 : 1)
                 .overlay(alignment: .leading) {
                     if full {
-                        Text("Two goals set. Mark one done to add another.")
-                            .font(.system(size: 15, weight: .medium))
+                        // Both places taken: a tap shakes the field, edged in red, instead of
+                        // turning the card.
+                        (Text("Complete ") + Text("your").italic() + Text(" goal"))
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(Palette.soft)
                             .padding(14)
-                            .allowsHitTesting(false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                            .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.red.opacity(refusing ? 1 : 0), lineWidth: 2))
+                            .contentShape(Rectangle())
+                            .onTapGesture { refuse() }
+                            .accessibilityLabel("Complete your goal. Two goals are set; mark one done to add another.")
+                            .accessibilityAddTraits(.isButton)
                     }
                 }
+                .modifier(Shake(shakes: shakes))
             HStack {
                 Text(model.goals.isEmpty ? "Setting a goal puts this song on loop."
                      : (model.loop ? (model.goals.count == 1 ? "Goal set. This song is on loop until it's done." : "Two goals set. This song is on loop until they're done.")
@@ -2072,6 +2089,19 @@ private struct BackFace: View {
 
     /// Both goal places are taken: the field rests until one is done.
     private var full: Bool { model.goals.count >= PlayerModel.maxGoals }
+    @State private var shakes: CGFloat = 0
+    @State private var refusing = false
+
+    /// Half a second of hard shaking with a red edge, and a buzz.
+    private func refuse() {
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        refusing = true
+        withAnimation(.linear(duration: 0.5)) { shakes += 1 }
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            withAnimation(.easeOut(duration: 0.2)) { refusing = false }
+        }
+    }
 
     /// What is typed becomes a goal card, and the field is free again.
     private func save() {
@@ -2087,7 +2117,6 @@ private struct BackFace: View {
         save()
         guard added, !model.goals.isEmpty else { return }
         if !model.isPlaying && model.duration > 0 { model.togglePlay() }
-        withAnimation(.easeOut(duration: 0.3).delay(0.2)) { showTips = true }
         // The first goal is the moment a 9 PM reminder makes sense: Feel asks (its own card first).
         Task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -2140,7 +2169,7 @@ private struct BackFace: View {
         .padding(.trailing, 6)
         .padding(.vertical, 6)
         .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { BeatRingLine(start: nil, lap: model.ringLap, color: Palette.ink, radius: 16) }
+        .overlay { BeatRingLine(start: nil, lap: model.ringLap, color: Palette.ink, radius: 16, comet: true) }
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
@@ -2187,39 +2216,17 @@ private struct BackFace: View {
     }
 }
 
-/// How to turn Apple's Eye Tracking on and off (Feel cannot open that page or switch it itself).
-private struct EyeTrackingHelp: View {
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Read with your eyes")
-                        .font(.system(size: 22, weight: .bold))
-                    Text("With Eye Tracking on, the word after the one you look at stands out on hear the lyrics, and the words after it step back. The eye above turns that on or off, in Feel, on this page only.")
-                    Text("Turn Eye Tracking on in Settings › Accessibility › Eye Tracking.")
-                        .fontWeight(.semibold)
-                    Text("To turn it on and off from anywhere, add Eye Tracking to Settings › Accessibility › Accessibility Shortcut, then triple-click the side button.")
-                    Button {
-                        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-                    } label: {
-                        Text("Open Settings").frame(maxWidth: .infinity).frame(height: 50)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Palette.ink)
-                    .padding(.top, 8)
-                    Text("Settings opens at Feel's page. Go back once, then choose Accessibility.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .font(.system(size: 16))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(24)
-            }
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
-        .presentationDetents([.large])
-        .buttonStyle(.automatic)
+/// Side to side, six times in one go, fading out: a refusal.
+private struct Shake: GeometryEffect {
+    var shakes: CGFloat
+    var animatableData: CGFloat {
+        get { shakes }
+        set { shakes = newValue }
+    }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let t = shakes - shakes.rounded(.down)
+        let x = 11 * (1 - t) * sin(t * .pi * 12)
+        return ProjectionTransform(CGAffineTransform(translationX: x, y: 0))
     }
 }
 
@@ -2279,10 +2286,6 @@ final class MirrorUI {
     var flipRequests = 0
     /// Which page the back of the card shows: the goal, or the song's lyrics (its note).
     enum BackPage { case goal, lyrics }
-    /// The next-word highlight on hear the lyrics (follows Apple's Eye Tracking pointer).
-    var eyeHighlight: Bool = UserDefaults.standard.object(forKey: "feel.eyeHighlight") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(eyeHighlight, forKey: "feel.eyeHighlight") }
-    }
     var backPage: BackPage = .goal
     /// Goes up when a link (feel://goal) asks Feel to show the goal and start typing.
     var goalFocusRequests = 0

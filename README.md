@@ -38,7 +38,35 @@ Obsidian is a trademark of its owners; Feel is an independent project, not affil
 - **Speakers and TVs.** Send the song to AirPlay speakers, HomePod and Apple TV (AirPlay 2), or hold the iPhone near a HomePod to hand it over. The Volume line sets the loudness of whatever Feel plays on.
 - **Outside the app.** A Live Activity in the Dynamic Island and on the Lock Screen, Home Screen widgets (medium and large) with Play/Pause, loop and volume, Now Playing artwork for the Lock Screen and Apple TV, and a daily reminder.
 - **Feel TV (Apple TV).** While Feel is open on the iPhone and on an Apple TV on the same Wi-Fi, the TV copies the iPhone's screen: the record, time, loop, lights, frequency grid, and the note side with its words lighting up. To hear the song on the TV, tap **Playing on** in the last card (or **Feel TV** under it, shown while Feel TV is open) and choose the Apple TV; a light rises on the TV screen as the music starts. The Apple TV stays awake while Feel TV is open. The note side scrolls with the iPhone and with the remote. The Apple TV remote plays and pauses, moves 10 seconds, turns the card over, scrolls the note and turns loop on and off.
-- **Subscription.** A monthly subscription with a 7-day free trial, through the App Store.
+- **Goals.** Turn the card over to set up to two goals; each becomes a card you mark done, and past goals are kept with their dates. Setting a goal puts the song on loop.
+- **Films.** Put a video beside a song with the same name (`song.mp3` and `song.mp4`), like its `.md` note. Pull the screen down and the video plays, silent, exactly on the song's time.
+- **Subscription.** A monthly subscription with a 7-day free trial, or Lifetime, through the App Store.
+
+## The maths that keeps everything on the beat
+
+Feel is a music player first, and every moving thing in it is decided by the music underneath. Nothing animates on a clock of its own. Remember this when you change anything: if it moves, it must move with the song.
+
+**1. Hearing the beat.** The song's loudness is measured 50 times a second when it loads. While it plays, 60 times a second, Feel compares the loudness now with a running average and spread:
+
+- `avg ← 0.95·avg + 0.05·level` and `dev ← 0.95·dev + 0.05·|level − avg|`
+- a beat is when `level > avg + 1.4·dev`, `level > 0.12`, and at least 0.28 s have passed since the last one (nothing faster than about 214 beats a minute).
+- The beat length follows the gaps between beats: `beat ← 0.6·beat + 0.4·gap` (only gaps between 0.25 and 1.5 s count). Tapping along replaces it with your own tempo.
+
+**2. The lights.** Each beat starts one pass of the lights. With `φ = (now − beat start) / beat length`: the top row is fully lit for `φ < ½`, the middle row goes from 3 to 6 lights at `φ = ½`, the bottom row from 2 to 4 to 6 at `φ = ⅓, ⅔`, and everything goes dark at `φ = 1`, waiting for the next beat.
+
+**3. The words.** One word of the note lights per beat. If no beat comes for 0.8 s, a word lights anyway, so quiet passages still read. With Eye Tracking (or any pointer), the word after the one you look at is the one to read next: it stands out, the words after it dim.
+
+**4. The line round every button.** Touch a button or text and a line runs round its edge: 18% of the edge, one lap per `L`, where `L` is the beat length halved while it is over 0.9 s and doubled while it is under 0.45 s, so a lap always lands on the beat and never takes a second. On every beat the line widens from 2 to 3 points. Your goals' cards run it all the time as a comet: 16 pieces over 34% of the edge, the piece `k` at opacity `((k+1)/16)^1.8`, with a soft glowing head. The Play ring fills in half the time the sound takes to reach the speaker (about 1 s for AirPlay), and empties backwards when you pause.
+
+**5. The loop.** On loop a second copy of the song waits in the queue, so the song starts again on the very next sample: no gap, no beat lost. Feel's own songs are cut on the beat: the whole song, then a piece from just after its opening, repeated. *Spark your curiosity, think like a child.* is at 144 beats a minute, so its piece is 16 beats, `16 × 60/144 = 6.667 s` (4.167 s to 10.833 s), repeated 36 times after the 60-second song: five minutes. Every cut is a 5 ms equal-power crossfade (`cos` out, `sin` in), too short to hear and long enough to never click.
+
+**6. The film.** A song's film plays without sound, and film time = song time. Ten times a second Feel compares them and jumps the film when they are more than 0.12 s apart (under four frames), aiming 0.08 s ahead while playing so it lands where the song will be. A film longer than the song starts again when the song loops; a shorter one leaves the screen black until the song comes round.
+
+**7. The black hole.** Pulling the screen down by `d` points gives `p = d / 300`. For `p ≤ 0.3` the Dynamic Island grows from its compact shape (126 × 37) to its expanded one (screen width − 20 × 160) along an ease-out cubic; after that it takes the whole screen along a smoothstep `3t² − 2t³`. The cards shrink to `1 − 0.14p` and slide 46p points towards the white light on the bottom edge. Let go before `p = 1` and a spring (stiffness 170, damping 10) brings everything back with a small overshoot, like an elastic wave; past it, the film opens from the centre only once the screen is black.
+
+**8. Two speakers, one moment.** iOS gives an app one output. When the iPhone plays on Bluetooth, Feel TV plays its own copy on the Apple TV, at `TV position = iPhone position − d`, with `d` from 0 to 1000 ms in 1 ms steps, because Bluetooth is always a little late.
+
+**9. The website.** feelmusic.app plays one song whose tempo was measured once from the file (onset autocorrelation over the whole song): 92.36 beats a minute, first beat at 0.245 s. Hovering a card runs the same line round it, one lap per bar (`4 × 60 / 92.36 = 2.6 s`), wider on every beat.
 
 ## Build it
 

@@ -153,6 +153,20 @@ final class PlayerModel {
             }
         }
     }
+    /// When the song was last heard playing, and when the sound last went by AirPlay.
+    @ObservationIgnored private var lastHeardPlaying = Date.distantPast
+    @ObservationIgnored private var lastAirPlayAt = Date.distantPast
+    @ObservationIgnored private var userPausedAt = Date.distantPast
+
+    /// Feel TV plays its own copy along with the iPhone's Bluetooth device, and the last card
+    /// shows the delay until it is set. Also from the Feel TV button while on Bluetooth.
+    func playAlongNow() {
+        let link = FeelTVLink.shared
+        guard link.connected != nil else { return }
+        if link.soundOnTV { startOnTV() } else { link.startAlong() }
+        showTVDelay = true
+    }
+
     /// Feel TV and Bluetooth just started playing together: the last card shows the delay until
     /// it is set with the tick.
     var showTVDelay = false
@@ -202,6 +216,19 @@ final class PlayerModel {
     private static let envelopeRate = 50.0
     @ObservationIgnored private(set) var folderURL: URL?
     @ObservationIgnored private var folderNotes: [URL] = []
+    /// Videos in the Music Vault; one with a song's name is that song's film.
+    var folderVideos: [URL] = []
+
+    /// The film of the song playing: a bought song's own, or the Music Vault video with the
+    /// song's name. Silent; it plays in time with the song.
+    var currentFilm: URL? {
+        guard let t = currentTrack else { return nil }
+        if let o = Store.originalsInApp.first(where: { $0.url?.lastPathComponent == t.lastPathComponent }) { return o.video }
+        let name = t.deletingPathExtension().lastPathComponent.lowercased()
+        return folderVideos.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name }
+    }
+    /// The Music Vault folder, for reading a film inside it.
+    var vaultFolder: URL? { folderURL }
     @ObservationIgnored private var routeObserver: NSObjectProtocol?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var tapTimer: Timer?
@@ -273,10 +300,18 @@ final class PlayerModel {
         // From AirPlay (the Apple TV) to a Bluetooth device while Feel TV is open: the TV keeps the
         // song going with its own copy, the iPhone plays on Bluetooth from the same place, and the
         // last card opens on Feel TV's delay until it is set.
-        if wasAirPlay, onBluetooth, link.connected != nil {
-            if isPlaying, let p = player, p.rate == 0 { p.play() }
-            link.startAlong()
-            showTVDelay = true
+        // A switch of output can pause the player (iOS stops sound when a device goes away):
+        // if the song was playing a moment ago, it carries on on the new output.
+        if let p = player, p.rate == 0, Date().timeIntervalSince(lastHeardPlaying) < 1.5,
+           Date().timeIntervalSince(userPausedAt) > 2 {
+            isPlaying = true
+            p.play()
+            startTimer()
+        }
+        // Onto a Bluetooth device while Feel TV is open and the song plays (straight from the Apple
+        // TV, or by way of the iPhone's speaker): Feel TV plays along with its own copy.
+        if onBluetooth, link.connected != nil, isPlaying, wasAirPlay || link.soundOnTV || Date().timeIntervalSince(lastAirPlayAt) < 60 {
+            playAlongNow()
             return
         }
         // Back on AirPlay: the TV plays the iPhone's AirPlay sound, so its own copy stops.
@@ -568,6 +603,8 @@ final class PlayerModel {
         folderNotes = files
             .filter { ["md", "markdown"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        // A video with a song's name plays, silent, in time with that song (like its .md note).
+        folderVideos = files.filter { ["mp4", "m4v", "mov"].contains($0.pathExtension.lowercased()) }
         folderTracks = files
             .filter { ["mp3", "wav"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
@@ -766,6 +803,7 @@ final class PlayerModel {
         if isPlaying {
             p.pause()
             isPlaying = false
+            userPausedAt = Date()
             FeelTVLink.shared.send(TVMessage(kind: .pause, position: tvPosition(Self.seconds(p.currentTime()))))
             if tapRemaining == nil { stopTimer() }
             lit = [0, 0, 0]
@@ -862,7 +900,13 @@ final class PlayerModel {
     private func tick() {
         let now = CACurrentMediaTime()
         let playing = running
-        if let p = player { current = Self.seconds(p.currentTime()) }
+        if let p = player {
+            current = Self.seconds(p.currentTime())
+            if p.rate != 0 { lastHeardPlaying = Date() }
+        }
+        if outputIcon != "iphone" && AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
+            lastAirPlayAt = Date()
+        }
         if loop { syncLoopQueue() }
         // Stopped at the song's end (also after a seek to the very end, which AVPlayer does not
         // report as an end): loop or stop as at the end.

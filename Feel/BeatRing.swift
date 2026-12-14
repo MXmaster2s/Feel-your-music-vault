@@ -9,21 +9,57 @@ struct BeatRingLine: View {
     var lap: TimeInterval
     var color: Color
     var radius: CGFloat?
+    /// A soft comet instead of a sharp dash: a bright head with a tail that fades behind it.
+    var comet = false
     var body: some View {
         TimelineView(.animation) { tl in
             let t = tl.date.timeIntervalSince(start ?? Date(timeIntervalSinceReferenceDate: 0))
             let f = (t / max(lap, 0.1)).truncatingRemainder(dividingBy: 1)
-            let len = 0.18
             let wide = PlayerModel.shared.lit[0] == 6 && PlayerModel.shared.isPlaying
-            let style = StrokeStyle(lineWidth: wide ? 3 : 2, lineCap: .round)
             let shape = radius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) } ?? AnyShape(Capsule())
             ZStack {
-                shape.trim(from: f, to: min(f + len, 1)).stroke(color, style: style)
-                if f + len > 1 { shape.trim(from: 0, to: f + len - 1).stroke(color, style: style) }
+                if comet {
+                    // The tail: short pieces behind the head, each a little fainter and thinner.
+                    let n = 16, tail = 0.34
+                    ForEach(0..<n, id: \.self) { k in
+                        let a = f - tail + tail * Double(k) / Double(n)
+                        let w = pow(Double(k + 1) / Double(n), 1.8)
+                        piece(shape, from: a, to: a + tail / Double(n) + 0.004)
+                            .stroke(color.opacity(0.85 * w), style: StrokeStyle(lineWidth: 0.8 + 1.8 * w, lineCap: .round))
+                    }
+                    // The head, softly glowing.
+                    piece(shape, from: f - 0.012, to: f + 0.004)
+                        .stroke(color, style: StrokeStyle(lineWidth: wide ? 4 : 3, lineCap: .round))
+                        .blur(radius: 2.5)
+                } else {
+                    let style = StrokeStyle(lineWidth: wide ? 3 : 2, lineCap: .round)
+                    piece(shape, from: f, to: f + 0.18).stroke(color, style: style)
+                }
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// The part of the edge from `a` to `b` (fractions of the way round, wrapping past 1).
+    private func piece(_ shape: AnyShape, from a: Double, to b: Double) -> some Shape {
+        Wrapped(shape: shape, a: a, b: b)
+    }
+}
+
+/// A stretch of a shape's outline that may cross its starting point.
+private struct Wrapped: Shape {
+    var shape: AnyShape
+    var a: Double
+    var b: Double
+    func path(in rect: CGRect) -> Path {
+        var lo = a.truncatingRemainder(dividingBy: 1); if lo < 0 { lo += 1 }
+        let hi = lo + (b - a)
+        let full = shape.path(in: rect)
+        if hi <= 1 { return full.trimmedPath(from: lo, to: hi) }
+        var p = full.trimmedPath(from: lo, to: 1)
+        p.addPath(full.trimmedPath(from: 0, to: hi - 1))
+        return p
     }
 }
 
