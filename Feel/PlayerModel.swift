@@ -143,15 +143,23 @@ final class PlayerModel {
     var playsAlong: Bool { FeelTVLink.shared.soundOnTV && onBluetooth }
     /// How far Feel TV plays behind the iPhone, in milliseconds (0-1000, 1 ms steps), to match
     /// the Bluetooth device's lag.
-    var tvDelayMs: Int = UserDefaults.standard.object(forKey: "feel.tvDelayMs") as? Int ?? 150 {
+    var tvDelayMs: Int = min(max(UserDefaults.standard.object(forKey: "feel.tvDelayMs") as? Int ?? 150, 0), 1000) {
         didSet {
-            tvDelayMs = min(max(tvDelayMs, 0), 1000)
+            // Never assign tvDelayMs in here: in an @Observable class a property set inside its
+            // own didSet calls didSet again, without end (the crash in build 9). Changes come
+            // through nudgeTVDelay, which keeps the value in 0...1000.
+            guard tvDelayMs != oldValue else { return }
             UserDefaults.standard.set(tvDelayMs, forKey: "feel.tvDelayMs")
             // Heard at once: Feel TV moves to the new distance behind the iPhone.
-            if tvDelayMs != oldValue, playsAlong, isPlaying, let p = player {
+            if playsAlong, isPlaying, let p = player {
                 FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(Self.seconds(p.currentTime()))))
             }
         }
+    }
+    /// Moves Feel TV's delay by `ms` milliseconds, staying within 0...1000.
+    func nudgeTVDelay(_ ms: Int) {
+        let next = min(max(tvDelayMs + ms, 0), 1000)
+        if next != tvDelayMs { tvDelayMs = next }
     }
     /// When the song was last heard playing, and when the sound last went by AirPlay.
     @ObservationIgnored private var lastHeardPlaying = Date.distantPast
@@ -236,6 +244,15 @@ final class PlayerModel {
     // row 1 on then off (halves), row 2 lights 3 then 6 (halves), row 3 lights 2, 4, 6 (thirds).
     @ObservationIgnored private var beatStart: TimeInterval = 0
     @ObservationIgnored private var beatLen: TimeInterval = 0.5
+    /// The comet round a goal's card: how far round the edge it is (0..<1). One lap takes the
+    /// whole number of beats nearest to 4 seconds (8 beats at 120 a minute, 6 at 90), and it
+    /// passes a beat mark on every beat, so it always travels with the song. It rests when the
+    /// song does.
+    var cometPhase: Double = 0
+    var cometBeats: Int { max(1, Int((4 / max(beatLen, 0.2)).rounded())) }
+    @ObservationIgnored private var cometFix: Double = 0
+    @ObservationIgnored private var lastCometTick: TimeInterval = 0
+
     /// One lap of the beat border around a button or text: the song's beat, halved or doubled
     /// into 0.45-0.9 s, so the animations across Feel move with the music and never take a second.
     var ringLap: TimeInterval {
@@ -297,6 +314,9 @@ final class PlayerModel {
         updateRoute()
         let nowAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
         let link = FeelTVLink.shared
+        // (Noted here, on a route change, never in the 60-a-second tick: asking the audio system
+        // for its route that often costs frames.)
+        if wasAirPlay || nowAirPlay { lastAirPlayAt = Date() }
         // From AirPlay (the Apple TV) to a Bluetooth device while Feel TV is open: the TV keeps the
         // song going with its own copy, the iPhone plays on Bluetooth from the same place, and the
         // last card opens on Feel TV's delay until it is set.
@@ -904,10 +924,19 @@ final class PlayerModel {
             current = Self.seconds(p.currentTime())
             if p.rate != 0 { lastHeardPlaying = Date() }
         }
-        if outputIcon != "iphone" && AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
-            lastAirPlayAt = Date()
-        }
         if loop { syncLoopQueue() }
+        // The goal cards' comet moves with the song: one lap in `cometBeats` beats, and each
+        // beat's correction is spread over the next frames so it never jumps.
+        let dt = lastCometTick > 0 ? min(now - lastCometTick, 0.1) : 0
+        lastCometTick = now
+        if playing {
+            let lap = Double(cometBeats) * max(beatLen, 0.2)
+            let fix = cometFix * min(dt * 8, 1)
+            cometFix -= fix
+            var next = (cometPhase + dt / lap + fix).truncatingRemainder(dividingBy: 1)
+            if next < 0 { next += 1 }
+            cometPhase = next
+        }
         // Stopped at the song's end (also after a seek to the very end, which AVPlayer does not
         // report as an end): loop or stop as at the end.
         if !playing && isPlaying {
@@ -957,6 +986,10 @@ final class PlayerModel {
         }
         lastBeat = now
         beatStart = now
+        // The comet belongs on a beat mark (there are `cometBeats` of them round the edge):
+        // steer it to the nearest one.
+        let n = Double(cometBeats)
+        cometFix = (cometPhase * n).rounded() / n - cometPhase
         updateLights(now)
     }
 

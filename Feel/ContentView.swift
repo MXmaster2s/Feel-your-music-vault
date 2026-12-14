@@ -121,9 +121,7 @@ struct ContentView: View {
     @State private var launched = false
     /// The song's film: how far the screen is pulled down (1: the black hole has the whole
     /// screen), whether it is open, and whether the film itself is showing.
-    @State private var filmPull: CGFloat = 0
-    @State private var filmOpen = false
-    @State private var filmShown = false
+    @State private var film = FilmStage()
     /// The song playing has a film (a bought song's own, or a same-name video in the Music Vault).
     private var hasFilm: Bool { model.currentFilm != nil }
 
@@ -152,9 +150,7 @@ struct ContentView: View {
             .padding(.horizontal, Inset.card)
             .padding(.vertical, 8)
             // Pulled towards the white hole at the bottom while the black hole comes down.
-            .scaleEffect(1 - 0.14 * min(max(filmPull, -0.2), 1), anchor: .bottom)
-            .offset(y: 46 * min(max(filmPull, -0.2), 1))
-            .brightness(-0.25 * Double(min(max(filmPull, 0), 1)))
+            .modifier(PulledIn(stage: film))
 
             if let row = lightsRow {
                 ZStack {
@@ -202,34 +198,24 @@ struct ContentView: View {
                 .allowsHitTesting(false)
                 .zIndex(3)
 
-            BlackHole(pull: filmPull)
+            BlackHole(stage: film)
                 .zIndex(4)
-            if filmOpen, let url = model.currentFilm {
-                SongFilm(model: model, url: url, shown: filmShown, close: closeFilm)
+            if film.open, let url = model.currentFilm {
+                SongFilm(model: model, url: url, stage: film)
                     .zIndex(5)
             }
         }
         // A song with a film: pull the screen down (from its top half) to open it.
         .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .onChanged { g in
-                guard hasFilm, !flipped, lightsRow == nil, !filmOpen,
+                guard hasFilm, !flipped, lightsRow == nil, !film.open,
                       g.startLocation.y < 420, g.translation.height > 0,
                       abs(g.translation.height) > abs(g.translation.width) else { return }
-                let raw = g.translation.height / PullPhysics.threshold
-                // Past the line, the screen resists: the black hole has already won.
-                let p = raw < 1 ? raw : 1 + (raw - 1) * 0.15
-                if (filmPull < 1) != (p < 1) { UIImpactFeedbackGenerator(style: p >= 1 ? .medium : .light).impactOccurred() }
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { filmPull = p }
+                film.drag(g.translation.height)
             }
-            .onEnded { _ in
-                guard filmPull > 0, !filmOpen else { return }
-                if filmPull >= 1 { openFilm() }
-                else {
-                    // Not far enough: everything springs back, overshooting a little, like an
-                    // elastic wave.
-                    withAnimation(.interpolatingSpring(stiffness: 170, damping: 10)) { filmPull = 0 }
-                }
+            .onEnded { g in
+                guard film.pull > 0, !film.open else { return }
+                film.release(velocity: g.velocity.height)
             })
         // Feel's Live Activity: started while the app is open, so going to the Home Screen
         // closes the app into the Dynamic Island (and puts it on the Lock Screen and in
@@ -306,27 +292,6 @@ struct ContentView: View {
 }
 
 extension ContentView {
-    /// The black hole takes the rest of the screen; only then the film opens from the centre.
-    fileprivate func openFilm() {
-        withAnimation(.easeOut(duration: 0.28)) { filmPull = 1 }
-        Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            filmOpen = true
-            withAnimation(.spring(duration: 0.6, bounce: 0.12)) { filmShown = true }
-        }
-    }
-
-    /// The same motion backwards: the film closes to the centre, then the black hole goes back
-    /// up into the island and the cards spring back from the white hole.
-    fileprivate func closeFilm() {
-        withAnimation(.easeIn(duration: 0.32)) { filmShown = false }
-        Task {
-            try? await Task.sleep(for: .milliseconds(340))
-            filmOpen = false
-            withAnimation(.interpolatingSpring(stiffness: 120, damping: 14)) { filmPull = 0 }
-        }
-    }
-
     /// Hides the parts at once, then springs them into place.
     /// Files, opening in the music folder: a folder becomes the music folder; an MP3 starts playing.
     private func openPicker(_ folder: Bool) {
@@ -872,7 +837,7 @@ private struct TVDelay: View {
         .accessibilityLabel("Feel TV delay")
         .accessibilityValue("\(model.tvDelayMs) milliseconds")
         .accessibilityAdjustableAction { dir in
-            model.tvDelayMs += dir == .increment ? 1 : -1
+            model.nudgeTVDelay(dir == .increment ? 1 : -1)
         }
     }
     private func step(_ d: Int, _ icon: String) -> some View {
@@ -881,7 +846,7 @@ private struct TVDelay: View {
             .foregroundStyle(Palette.panInk)
             .frame(width: 30, height: 30)
             .background(Palette.btnOff, in: Circle())
-            .onTapGesture { model.tvDelayMs += d }
+            .onTapGesture { model.nudgeTVDelay(d) }
             // Held: 10 ms steps every tenth of a second.
             .onLongPressGesture(minimumDuration: 0.4, perform: {}, onPressingChanged: { down in
                 repeatTask?.cancel()
@@ -889,7 +854,7 @@ private struct TVDelay: View {
                 repeatTask = Task {
                     try? await Task.sleep(for: .milliseconds(400))
                     while !Task.isCancelled {
-                        model.tvDelayMs += d * 10
+                        model.nudgeTVDelay(d * 10)
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                 }

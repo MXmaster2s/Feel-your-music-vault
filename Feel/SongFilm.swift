@@ -2,83 +2,236 @@ import AVFoundation
 import SwiftUI
 
 /// A song's film: a bought song's own, or a video with the song's name in the Music Vault.
+/// It has no sound and follows the song: film time = song time.
 ///
-/// Pulling the screen down opens it. The darkness comes out of the Dynamic Island the way the
-/// island itself grows (compact, then expanded like a Live Activity, then the whole screen),
-/// following the thumb, while the cards are drawn down towards a white light on the bottom edge
-/// (the "white hole"). Let go before `PullPhysics.threshold` and everything springs back like an
-/// elastic wave; past it, the black hole takes the whole screen and only then the film opens
-/// from the centre, the way it was shot (a landscape film fills the screen sideways). A tap
-/// anywhere runs the same motion backwards.
+/// The motion follows Apple's fluid-interface rules (WWDC18 "Designing Fluid Interfaces",
+/// WWDC23 "Animate with springs"):
+/// - One value, `pull`, follows the thumb exactly while it moves (no animation in between).
+/// - On release a spring takes over from the thumb's own speed, so nothing jumps.
+/// - Every step can be turned round at any moment; nothing waits on a timer.
+/// - The darkness is one shape whose outline is computed from `pull` (see `HoleGeometry`),
+///   so SwiftUI draws every in-between frame itself.
+/// - With Reduce Motion on, the shapes cross-fade instead of moving.
 ///
-/// The film has no sound. It follows the song: film time = song time. A longer film starts again
-/// when the song loops; a shorter one leaves the screen black until the song comes round.
-enum PullPhysics {
-    /// How far the thumb travels (points) to take the whole screen.
-    static let threshold: CGFloat = 300
-    /// The island's shapes, as iOS draws them.
-    static let compact = CGSize(width: 126, height: 37)
-    static func expanded(_ screen: CGSize) -> CGSize { CGSize(width: screen.width - 20, height: 160) }
-}
+/// `pull` 0: closed. As it grows, the darkness comes out of the Dynamic Island and hangs down
+/// like a drop towards the thumb, the cards lean back and sink towards a white light on the
+/// bottom edge. At 1 the darkness has the whole screen; only then `iris` opens the film from
+/// the centre. Closing runs the same two values back: iris shut, then the darkness up into
+/// the island.
+@MainActor
+@Observable
+final class FilmStage {
+    var pull: CGFloat = 0
+    var iris: CGFloat = 0
+    /// The film's layer is on screen.
+    var open = false
+    /// How far the thumb travels (points) for the darkness to take the screen.
+    static let travel: CGFloat = 300
 
-/// The black hole and the white light, drawn over the app from `pull` (0 closed, 1 the whole screen).
-struct BlackHole: View {
-    var pull: CGFloat
-    @Environment(\.screenCorner) private var screenCorner
+    /// The thumb moved: the darkness is exactly there.
+    func drag(_ translation: CGFloat) {
+        let raw = max(translation, 0) / Self.travel
+        // Past the line the screen is taken; a little give, like the end of a scroll view.
+        let over = max(raw - 1, 0)
+        let p = raw <= 1 ? raw : 1 + 0.12 * (1 - 1 / (over * 1.6 + 1))
+        if (pull < 1) != (p < 1) { UIImpactFeedbackGenerator(style: p >= 1 ? .medium : .light).impactOccurred() }
+        pull = p
+    }
 
-    private var window: UIWindow? { (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow }
-
-    var body: some View {
-        GeometryReader { geo in
-            let full = geo.size
-            let top = window?.safeAreaInsets.top ?? 59
-            let p = min(max(pull, 0), 1)
-            let island = PullPhysics.compact
-            let exp = PullPhysics.expanded(full)
-            let islandTop = max(top / 2 - island.height / 2 - 2, 11)
-            // 0-0.3: compact island to expanded island; 0.3-1: expanded island to the whole screen.
-            let a = min(p / 0.3, 1), b = max((p - 0.3) / 0.7, 0)
-            let ea = 1 - pow(1 - a, 3), eb = b * b * (3 - 2 * b)
-            let w = island.width + (exp.width - island.width) * ea + (full.width - exp.width) * eb
-            let h = island.height + (exp.height - island.height) * ea + (full.height + 40 - exp.height) * eb
-            let topY = islandTop * (1 - eb)
-            let radius = (island.height / 2) + (44 - island.height / 2) * ea + (max(screenCorner, 44) - 44) * eb
-            ZStack(alignment: .top) {
-                // The white hole: light gathering on the bottom edge as the darkness comes down.
-                Ellipse()
-                    .fill(RadialGradient(colors: [.white, .white.opacity(0.55), .white.opacity(0)],
-                                         center: .center, startRadius: 0, endRadius: full.width * 0.7))
-                    .frame(width: full.width * 1.6, height: 260)
-                    .position(x: full.width / 2, y: full.height + 40)
-                    .opacity(Double(p) * (1 - Double(eb) * 0.9))
-                    .blendMode(.plusLighter)
-                // The black hole, with a soft lower edge so it eats into the screen.
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.black)
-                    .frame(width: w, height: h)
-                    .overlay(alignment: .bottom) {
-                        LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 70 * a * (1 - eb))
-                            .offset(y: 70 * a * (1 - eb))
-                    }
-                    .offset(y: topY)
-                    .frame(maxWidth: .infinity)
-            }
-            .frame(width: full.width, height: full.height, alignment: .top)
+    /// The thumb let go, moving at `velocity` points a second.
+    func release(velocity: CGFloat) {
+        if pull >= 1 {
+            open = true
+            withAnimation(.spring(duration: 0.3, bounce: 0)) { pull = 1 }
+            withAnimation(.spring(duration: 0.8, bounce: 0.1)) { iris = 1 }
+        } else {
+            // Not far enough: back up into the island at the thumb's own speed, with a small
+            // overshoot, like something elastic let go.
+            let v = pull > 0.02 ? Double((velocity / Self.travel) / (0 - pull)) : 0
+            withAnimation(.interpolatingSpring(duration: 0.6, bounce: 0.32, initialVelocity: v)) { pull = 0 }
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .opacity(pull > 0.001 ? 1 : 0)
+    }
+
+    /// A tap on the film, or a pull down on it: the opening, backwards.
+    func close() {
+        guard open else { return }
+        withAnimation(.spring(duration: 0.42, bounce: 0)) {
+            iris = 0
+        } completion: {
+            self.open = false
+            withAnimation(.spring(duration: 0.75, bounce: 0.24)) { self.pull = 0 }
+        }
+    }
+
+    /// A thumb moving down the open film closes the iris with it.
+    func filmDrag(_ translation: CGFloat) {
+        iris = max(0.04, 1 - max(translation, 0) / 380)
+    }
+
+    func filmRelease() {
+        if iris < 0.9 { close() } else { withAnimation(.spring(duration: 0.4, bounce: 0.2)) { iris = 1 } }
     }
 }
 
-/// The film itself, opening from the centre once the screen is black.
+/// The outline of the darkness for a given `pull`, and its lower (leading) edge on its own.
+struct HoleGeometry {
+    var whole = Path()
+    var edge = Path()
+
+    init(pull: CGFloat, in rect: CGRect, islandTop: CGFloat, screenCorner: CGFloat) {
+        let p = min(max(pull, 0), 1)
+        let W = rect.width, H = rect.height, cx = rect.midX
+        // The Dynamic Island at rest, as iOS draws it.
+        let island = CGSize(width: 126, height: 37.33)
+        let islandBottom = islandTop + island.height
+        // Width, top and corners open up early (smoothstep over the first 38% of the pull), the
+        // way the island itself expands; the lower edge keeps following the thumb to the end.
+        let t = min(p / 0.38, 1), a = t * t * (3 - 2 * t)
+        let w = island.width + (W - island.width) * a
+        let top = islandTop * (1 - a)
+        let rTop = min(island.height / 2 + (max(screenCorner, 20) - island.height / 2) * a, w / 2)
+        let side = islandBottom + (H + 70 - islandBottom) * pow(p, 1.1)
+        // The middle hangs lower than the sides, most in mid-pull: a drop of darkness, flat
+        // again once it has the screen.
+        let sag = 84 * sin(.pi * p) * (0.3 + 0.7 * a)
+        let left = cx - w / 2, right = cx + w / 2, bottom = side + sag
+        // Where the sides stop and the lower curve begins.
+        let rb = min(max(side - top - rTop, 0), 44 + 36 * a)
+        let start = CGPoint(x: right, y: side - rb), end = CGPoint(x: left, y: side - rb)
+
+        var e = Path()
+        e.move(to: start)
+        // Leaves the side straight down, arrives level at the middle: no corner anywhere.
+        e.addCurve(to: CGPoint(x: cx, y: bottom),
+                   control1: CGPoint(x: right, y: side + sag * 0.5),
+                   control2: CGPoint(x: cx + w * 0.3, y: bottom))
+        e.addCurve(to: end,
+                   control1: CGPoint(x: cx - w * 0.3, y: bottom),
+                   control2: CGPoint(x: left, y: side + sag * 0.5))
+        edge = e
+
+        // One closed outline: down the right side, along the lower curve, up the left side.
+        var closed = Path()
+        closed.move(to: end)
+        closed.addLine(to: CGPoint(x: left, y: top + rTop))
+        closed.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left + rTop, y: top), radius: rTop)
+        closed.addLine(to: CGPoint(x: right - rTop, y: top))
+        closed.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: right, y: top + rTop), radius: rTop)
+        closed.addLine(to: start)
+        closed.addCurve(to: CGPoint(x: cx, y: bottom),
+                        control1: CGPoint(x: right, y: side + sag * 0.5),
+                        control2: CGPoint(x: cx + w * 0.3, y: bottom))
+        closed.addCurve(to: end,
+                        control1: CGPoint(x: cx - w * 0.3, y: bottom),
+                        control2: CGPoint(x: left, y: side + sag * 0.5))
+        closed.closeSubpath()
+        whole = closed
+    }
+}
+
+/// The darkness (or only its lower edge), animatable by `pull`.
+private struct HoleShape: Shape {
+    var pull: CGFloat
+    var islandTop: CGFloat
+    var screenCorner: CGFloat
+    var edgeOnly = false
+    var animatableData: CGFloat {
+        get { pull }
+        set { pull = newValue }
+    }
+    func path(in rect: CGRect) -> Path {
+        // At rest nothing is drawn (the real island is all there is).
+        guard pull > 0.001 else { return Path() }
+        let g = HoleGeometry(pull: pull, in: rect, islandTop: islandTop, screenCorner: screenCorner)
+        return edgeOnly ? g.edge : g.whole
+    }
+}
+
+/// The darkness coming down from the island, a rim of light on its leading edge, and the white
+/// light gathering on the bottom edge of the screen.
+struct BlackHole: View {
+    var stage: FilmStage
+    @Environment(\.screenCorner) private var screenCorner
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            // The island sits a fixed distance above the safe area's edge.
+            HoleLayers(pull: stage.pull, islandTop: max(geo.safeAreaInsets.top - 47.67, 8),
+                       screenCorner: screenCorner, width: geo.size.width, reduceMotion: reduceMotion)
+                .ignoresSafeArea()
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Everything here is a function of the one value, `pull`. The view is Animatable, so while a
+/// spring runs SwiftUI hands it every in-between `pull` and each layer is drawn for exactly that
+/// value (nothing fades or moves on a curve of its own).
+private struct HoleLayers: View, Animatable {
+    var pull: CGFloat
+    var islandTop: CGFloat
+    var screenCorner: CGFloat
+    var width: CGFloat
+    var reduceMotion: Bool
+    var animatableData: CGFloat {
+        get { pull }
+        set { pull = newValue }
+    }
+
+    var body: some View {
+        let p = min(max(pull, 0), 1)
+        // The light is swallowed last: gone by the time the darkness has the screen.
+        let fadeOut = 1 - min(max((p - 0.82) / 0.18, 0), 1)
+        ZStack {
+            if reduceMotion {
+                Color.black.opacity(p)
+            } else {
+                // The white hole: light on the bottom edge. In an overlay, so its size never
+                // changes the layout (the darkness stays centred on the island).
+                Color.clear.overlay(alignment: .bottom) {
+                    Ellipse()
+                        .fill(RadialGradient(colors: [.white, .white.opacity(0.55), .white.opacity(0)],
+                                             center: .center, startRadius: 0, endRadius: width * 0.8))
+                        .frame(width: width * 1.7, height: 150 + 260 * p)
+                        .offset(y: 75 + 130 * p)
+                        .opacity(min(p * 1.8, 1) * fadeOut)
+                }
+                // Light bending round the darkness: a soft rim just outside its leading edge.
+                HoleShape(pull: pull, islandTop: islandTop, screenCorner: screenCorner, edgeOnly: true)
+                    .stroke(.white.opacity(0.75), lineWidth: 14)
+                    .blur(radius: 14)
+                    .opacity(min(p * 5, 1) * fadeOut)
+                HoleShape(pull: pull, islandTop: islandTop, screenCorner: screenCorner)
+                    .fill(.black)
+            }
+        }
+    }
+}
+
+/// What the darkness does to the cards: they lean back and sink towards the light at the bottom,
+/// and spring back past their place (a little) when let go.
+struct PulledIn: ViewModifier {
+    var stage: FilmStage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        let p = reduceMotion ? 0 : min(max(stage.pull, -0.3), 1)
+        content
+            .scaleEffect(x: 1 - 0.08 * p, y: 1 - 0.16 * p, anchor: .bottom)
+            .rotation3DEffect(.degrees(Double(9 * p)), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.5)
+            .offset(y: 26 * p)
+            .brightness(-0.3 * Double(max(p, 0)))
+    }
+}
+
+/// The film itself, opening like an iris from the centre once the screen is dark.
 struct SongFilm: View {
     var model: PlayerModel
     var url: URL
-    var shown: Bool
-    var close: () -> Void
+    var stage: FilmStage
     @State private var size: CGSize?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geo in
@@ -86,19 +239,35 @@ struct SongFilm: View {
             // The way it was shot: a landscape film turns to fill the screen sideways.
             let sideways = (size.map { $0.width > $0.height } ?? true) && s.height > s.width
             let w = sideways ? s.height : s.width, h = sideways ? s.width : s.height
+            let iris = min(max(stage.iris, 0), 1)
+            let reach = hypot(s.width, s.height) * 1.2
             ZStack {
                 Color.black
                 FilmPlayer(url: url, model: model)
                     .frame(width: w, height: h)
                     .rotationEffect(.degrees(sideways ? 90 : 0))
-                    .scaleEffect(shown ? 1 : 0.04)
-                    .opacity(shown ? 1 : 0)
+                    .frame(width: s.width, height: s.height)
+                    .scaleEffect(reduceMotion ? 1 : 0.9 + 0.1 * iris)
+                    .opacity(reduceMotion ? iris : 1)
+                    .mask {
+                        if reduceMotion {
+                            Rectangle()
+                        } else {
+                            // A soft-edged circle growing from the centre; the edge sharpens as it opens.
+                            Circle()
+                                .frame(width: reach * iris, height: reach * iris)
+                                .blur(radius: 30 * (1 - iris))
+                        }
+                    }
             }
             .frame(width: s.width, height: s.height)
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
-        .onTapGesture { close() }
+        .onTapGesture { stage.close() }
+        .gesture(DragGesture(minimumDistance: 8)
+            .onChanged { g in stage.filmDrag(g.translation.height) }
+            .onEnded { _ in stage.filmRelease() })
         .task(id: url) {
             let asset = AVURLAsset(url: url)
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -111,7 +280,7 @@ struct SongFilm: View {
         .accessibilityLabel("The song's film")
         .accessibilityHint("Tap to close")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { close() }
+        .accessibilityAction { stage.close() }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
     }

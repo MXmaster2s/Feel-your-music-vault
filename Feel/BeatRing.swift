@@ -14,18 +14,21 @@ struct BeatRingLine: View {
     var body: some View {
         TimelineView(.animation) { tl in
             let t = tl.date.timeIntervalSince(start ?? Date(timeIntervalSinceReferenceDate: 0))
-            let f = (t / max(lap, 0.1)).truncatingRemainder(dividingBy: 1)
+            // The comet takes its place from the song (see PlayerModel.cometPhase); a touched
+            // button's line runs on its own lap.
+            let f = comet ? PlayerModel.shared.cometPhase : (t / max(lap, 0.1)).truncatingRemainder(dividingBy: 1)
             let wide = PlayerModel.shared.lit[0] == 6 && PlayerModel.shared.isPlaying
             let shape = radius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) } ?? AnyShape(Capsule())
             ZStack {
                 if comet {
                     // The tail: short pieces behind the head, each a little fainter and thinner.
-                    let n = 16, tail = 0.34
+                    // Flat-ended pieces that overlap, so the tail reads as one fading stroke.
+                    let n = 28, tail = 0.34
                     ForEach(0..<n, id: \.self) { k in
                         let a = f - tail + tail * Double(k) / Double(n)
                         let w = pow(Double(k + 1) / Double(n), 1.8)
-                        piece(shape, from: a, to: a + tail / Double(n) + 0.004)
-                            .stroke(color.opacity(0.85 * w), style: StrokeStyle(lineWidth: 0.8 + 1.8 * w, lineCap: .round))
+                        piece(shape, from: a, to: a + tail / Double(n) * 1.5)
+                            .stroke(color.opacity(0.85 * w), style: StrokeStyle(lineWidth: 0.8 + 1.8 * w, lineCap: .butt))
                     }
                     // The head, softly glowing.
                     piece(shape, from: f - 0.012, to: f + 0.004)
