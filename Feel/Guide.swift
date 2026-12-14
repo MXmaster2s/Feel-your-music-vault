@@ -1,4 +1,4 @@
-/// What the back of the card ("hear the lyrics") shows until a song's own note is open:
+/// What the back of the card ("set your goal") shows, under the goal, until a song's own note is open:
 /// how to use Feel. Markdown, read by MarkdownText.
 enum Guide {
     static let howTo = """

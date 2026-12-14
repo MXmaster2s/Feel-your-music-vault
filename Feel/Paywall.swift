@@ -36,7 +36,7 @@ struct Paywall: View {
                     VStack(alignment: .leading, spacing: 12) {
                         feature("folder.fill", "Open your own music folder and its notes")
                         feature("opticaldisc.fill", "Watch each song turn and light up on the beat")
-                        feature("text.alignleft", "Read your words appear one by one")
+                        feature("target", "Set a goal and loop one song until it's done")
                         feature("lock.fill", "Private: nothing leaves your device")
                     }
                     .padding(18)

@@ -38,6 +38,17 @@ final class PlayerModel {
     @ObservationIgnored private var pressID = 0
     var current: TimeInterval = 0
     var duration: TimeInterval = 0
+    /// The goal set on the back of the card (100 characters at most), kept between launches.
+    /// Setting one puts the current song on loop: the music plays until the goal is done.
+    var goal: String = UserDefaults.standard.string(forKey: "feel.goal") ?? "" {
+        didSet { UserDefaults.standard.set(goal, forKey: "feel.goal") }
+    }
+    static let goalLimit = 100
+    func setGoal(_ text: String) {
+        goal = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.goalLimit))
+        if !goal.isEmpty { loop = true }
+    }
+
     var loop = false {
         didSet {
             guard loop != oldValue else { return }
@@ -119,6 +130,8 @@ final class PlayerModel {
     @ObservationIgnored private var nextBeat: TimeInterval = 0
 
     init() {
+        // A goal still set from last time keeps its song on loop.
+        loop = !goal.isEmpty
         // Long-form audio: the route AirPlay 2 devices (Apple TV, HomePod) are offered on.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         let p = AVPlayer()

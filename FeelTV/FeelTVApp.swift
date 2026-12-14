@@ -347,7 +347,7 @@ struct TVNoteSide: View {
         let lit = model.mirror?.litWords
         let all = lines
         VStack(alignment: .leading, spacing: 30) {
-            (Text("hear the ") + Text("lyrics").italic())
+            (Text("set your ") + Text("goal").italic())
                 .font(.system(size: 52, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)

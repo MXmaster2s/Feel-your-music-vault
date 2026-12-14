@@ -136,7 +136,7 @@ struct ContentView: View {
                 .modifier(FlipFace(angle: flipped ? 180 : 0))
                 .allowsHitTesting(!flipped)
 
-                BackFace(text: model.backText, lit: model.litWords, flip: { flipped.toggle() })
+                BackFace(model: model, text: model.backText, lit: model.litWords, flip: { flipped.toggle() })
                     .modifier(FlipFace(angle: flipped ? 0 : -180))
                     .allowsHitTesting(flipped)
             }
@@ -366,7 +366,7 @@ private struct FrontFace: View {
         .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
             if isSwipe(v.translation) && !sliderJustTouched { flip() }
         })
-        .accessibilityAction(named: "Show lyrics", flip)
+        .accessibilityAction(named: "Set your goal", flip)
     }
 
     /// Every card and the disk back to the sizes they had when the app first started.
@@ -1454,28 +1454,39 @@ private struct SideSwipe: UIGestureRecognizerRepresentable {
     }
 }
 
+/// The back of the card: "set your goal". One goal in 100 characters, how to use Feel as a
+/// Pomodoro for it, then the song's own note (if it has one).
 private struct BackFace: View {
+    @Bindable var model: PlayerModel
     var text: String
-    /// Words lit so far while the song plays (nil: the whole note is lit).
+    /// Words of the note lit so far while the song plays (nil: the whole note is lit).
     var lit: Int?
     var flip: () -> Void
     @State private var manage = false
+    @State private var draft = ""
+    @FocusState private var editing: Bool
     var body: some View {
         Card {
             VStack(spacing: 14) {
-                (Text("hear the ") + Text("lyrics").italic())
+                (Text("set your ") + Text("goal").italic())
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(Palette.ink)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
                     .arrive()
-                // Stays where you scrolled it: new words light up without moving the text.
                 ScrollView {
-                    MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text,
-                                 lit: lit)
-                        .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: 18) {
+                        goalField
+                        steps
+                        if !text.isEmpty {
+                            Divider()
+                            MarkdownText(source: text, lit: lit)
+                                .foregroundStyle(Palette.ink)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onScrollGeometryChange(for: Double.self) { g in
                     let room = g.contentSize.height - g.containerSize.height
                     return room > 0 ? ((g.contentOffset.y + g.contentInsets.top) / room * 100).rounded() / 100 : 0
@@ -1493,11 +1504,74 @@ private struct BackFace: View {
             .padding(Space.insideCard)
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: flip)
+        // A tap outside the field turns the card back (and puts the keyboard away).
+        .onTapGesture { if editing { save() } else { flip() } }
         // Works over the scrolling text too.
-        .gesture(SideSwipe(onSwipe: flip))
+        .gesture(SideSwipe(onSwipe: { save(); flip() }))
         .manageSubscriptionsSheet(isPresented: $manage)
         .accessibilityAction(named: "Show player", flip)
+        .onAppear { draft = model.goal }
+        .onChange(of: model.goal) { if !editing { draft = model.goal } }
+    }
+
+    /// The goal, 100 characters at most. Done saves it and puts the song on loop.
+    private var goalField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Finish the first chapter of my book", text: $draft, axis: .vertical)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1...4)
+                .submitLabel(.done)
+                .focused($editing)
+                .padding(14)
+                .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .onChange(of: draft) {
+                    // A return ends the goal (the field grows over lines, but a goal is one line).
+                    if draft.contains("\n") { draft = draft.replacingOccurrences(of: "\n", with: ""); save(); return }
+                    if draft.count > PlayerModel.goalLimit { draft = String(draft.prefix(PlayerModel.goalLimit)) }
+                }
+                .accessibilityLabel("Your goal")
+            HStack {
+                Text(model.goal.isEmpty ? "Setting a goal puts this song on loop."
+                     : (model.loop ? "Goal set. This song is on loop until it's done." : "Goal set. Turn loop on to keep the music going."))
+                Spacer()
+                Text("\(draft.count)/\(PlayerModel.goalLimit)").monospacedDigit()
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Palette.soft)
+        }
+    }
+
+    /// Feel as a Pomodoro for any goal, in three steps.
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Feel, a Pomodoro for any goal")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(Palette.ink)
+            step(1, "Set your music.", "Pick the one song that carries you.")
+            step(2, "Set your goal.", "Write it above. Feel puts the song on loop.")
+            step(3, "Don't stop the loop.", "Keep the music playing until the goal is done. Then set the next one.")
+        }
+    }
+
+    private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Palette.onInk)
+                .frame(width: 22, height: 22)
+                .background(Palette.ink, in: Circle())
+            (Text(title).bold() + Text(" ") + Text(detail).foregroundColor(Palette.soft))
+                .font(.system(size: 15))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func save() {
+        editing = false
+        model.setGoal(draft)
+        draft = model.goal
     }
 }
 
@@ -1541,9 +1615,14 @@ private struct MirrorSender: ViewModifier {
                     onAirPlay: AVAudioRouteCheck.isAirPlay, noteScroll: MirrorUI.shared.noteScroll)
     }
 
+    /// What Feel TV's back side shows: the goal as its heading, then the note.
+    static func tvNote(_ model: PlayerModel) -> String {
+        model.goal.isEmpty ? model.backText : "# \(model.goal)\n\n\(model.backText)"
+    }
+
     static func sendAll(_ model: PlayerModel) {
         let link = FeelTVLink.shared
-        link.send(TVMessage(kind: .note, text: model.backText))
+        link.send(TVMessage(kind: .note, text: Self.tvNote(model)))
         link.send(TVMessage(kind: .grid, grid: model.heatmap))
         link.send(TVMessage(kind: .mirror, mirror: state(model, exact: true)))
     }
@@ -1553,7 +1632,7 @@ private struct MirrorSender: ViewModifier {
             .onChange(of: Self.state(model, exact: false)) {
                 FeelTVLink.shared.send(TVMessage(kind: .mirror, mirror: Self.state(model, exact: true)))
             }
-            .onChange(of: model.backText) { FeelTVLink.shared.send(TVMessage(kind: .note, text: model.backText)) }
+            .onChange(of: Self.tvNote(model)) { FeelTVLink.shared.send(TVMessage(kind: .note, text: Self.tvNote(model))) }
             .onChange(of: model.heatmap) { FeelTVLink.shared.send(TVMessage(kind: .grid, grid: model.heatmap)) }
             .onAppear {
                 FeelTVLink.shared.onMirrorStart = { [model] in Self.sendAll(model) }
