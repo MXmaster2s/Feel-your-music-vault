@@ -464,47 +464,41 @@ private struct FrontFace: View {
             VStack(spacing: 8) {
                 HStack(spacing: 12) {
                     VStack(spacing: 4) {
-                    // "Tempo" is centred above its three buttons. The tempo button matches the
-                    // reset button and grows to 42 pt while you tap along.
-                    Text("Tempo")
+                    // "Skip" is centred above its three buttons: back, how many seconds, ahead.
+                    Text("Skip")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.panDim)
                         .accessibilityHidden(true)
                     HStack(alignment: .center, spacing: 6) {
-                        let tapping = model.tapRemaining != nil
-                        Group {
-                            Button(action: model.tap) {
-                                Image(systemName: "hand.tap.fill")
-                                    .font(.system(size: tapping ? 16 : 13))
-                                    .foregroundStyle(tapping ? .black : Palette.panInk)
-                                    .frame(width: tapping ? 42 : 32, height: tapping ? 42 : 32)
-                                    .background(tapping ? Palette.panInk : .clear, in: Circle())
-                                    .overlay(Circle().stroke(Color(white: 0.29)))
-                            }
-                            .animation(.spring(duration: 0.3), value: tapping)
-                            .accessibilityLabel("Tempo: tap along to set the beat")
+                        Button { model.skip(forward: false) } label: {
+                            Image(systemName: "backward.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Palette.panInk)
+                                .frame(width: 32, height: 32)
+                                .overlay(Circle().stroke(Color(white: 0.29)))
                         }
+                        .accessibilityLabel("Back \(model.skipSeconds) seconds")
                         Button { showSecs = true } label: {
-                            Text("\(model.tapRemaining ?? model.tapSeconds)")
+                            Text("\(model.skipSeconds)")
                                 .font(.system(size: 14, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(Palette.panInk)
                                 .frame(minWidth: 40, minHeight: 32)
                                 .overlay(screenRounded(screen, inset: Inset.button).stroke(Color(white: 0.29)))
                         }
-                        .accessibilityLabel("Tap time, \(model.tapSeconds) seconds")
+                        .accessibilityLabel("Skip by \(model.skipSeconds) seconds. Choose 1 to 10")
                         .popover(isPresented: $showSecs, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                            SecondsPicker(selected: $model.tapSeconds) { showSecs = false }
+                            SecondsPicker(selected: $model.skipSeconds) { showSecs = false }
                                 .presentationCompactAdaptation(.popover)
                         }
-                        Button(action: model.resetBeat) {
-                            Image(systemName: "arrow.counterclockwise")
+                        Button { model.skip(forward: true) } label: {
+                            Image(systemName: "forward.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Palette.panInk)
                                 .frame(width: 32, height: 32)
                                 .overlay(Circle().stroke(Color(white: 0.29)))
                         }
-                        .accessibilityLabel("Reset the beat")
+                        .accessibilityLabel("Ahead \(model.skipSeconds) seconds")
                     }
                     }
                     Lights(lit: model.lit, onTapRow: openLights, onFrame: onLightsFrame)
@@ -1136,29 +1130,34 @@ private struct Pinch: UIGestureRecognizerRepresentable {
     }
 }
 
+/// How far the skip buttons move the song: any whole number of seconds from 1 to 10.
 private struct SecondsPicker: View {
     @Binding var selected: Int
     var done: () -> Void
     var body: some View {
-        VStack(spacing: 4) {
-            ForEach([10, 20, 30], id: \.self) { s in
-                Button {
-                    selected = s
-                    done()
-                } label: {
-                    Text("\(s) seconds")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(selected == s ? .black : Palette.panInk)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .frame(height: 40)
-                        .background(selected == s ? Palette.panInk : .clear, in: Capsule())
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Skip by, in seconds")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.panDim)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(40), spacing: 6), count: 5), spacing: 6) {
+                ForEach(1...10, id: \.self) { s in
+                    Button {
+                        selected = s
+                        done()
+                    } label: {
+                        Text("\(s)")
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(selected == s ? .black : Palette.panInk)
+                            .frame(width: 40, height: 40)
+                            .background(selected == s ? Palette.panInk : Color(white: 0.18), in: Circle())
+                    }
+                    .accessibilityLabel("\(s) seconds")
+                    .accessibilityAddTraits(selected == s ? .isSelected : [])
                 }
-                .accessibilityAddTraits(selected == s ? .isSelected : [])
             }
         }
-        .padding(6)
-        .frame(width: 160)
+        .padding(12)
         .background(Color(white: 0.11))
         .environment(\.colorScheme, .dark)
     }

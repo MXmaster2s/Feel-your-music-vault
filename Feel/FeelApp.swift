@@ -25,8 +25,8 @@ struct FeelApp: App {
         FeelTVLink.shared.onRemote = { action in
             switch action {
             case "toggle": model.togglePlay()
-            case "back": model.seek(to: max(model.current - 10, 0))
-            case "forward": model.seek(to: min(model.current + 10, max(model.duration - 0.5, 0)))
+            case "back": model.skip(forward: false)
+            case "forward": model.skip(forward: true)
             case "loop": model.loop.toggle()
             case "flip": MirrorUI.shared.flipRequests += 1
             default: break

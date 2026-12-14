@@ -17,7 +17,7 @@ enum Guide {
     • Play and Pause are in the second card. Drag the line to move through the song.
     • Tap loop to play the song again and again. The loop symbol turns until loop is on.
     • The record turns while the song plays, and the lights in the Volume card blink on the beat.
-    • Tap the hand to tap along with the beat for 10 seconds; the lights then follow your taps.
+    • Skip moves the song back or ahead. The number between its arrows sets how far: tap it to choose 1 to 10 seconds.
 
     ## Speakers and TVs
 

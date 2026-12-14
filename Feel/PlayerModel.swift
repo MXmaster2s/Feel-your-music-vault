@@ -95,6 +95,16 @@ final class PlayerModel {
 
     /// Tap tempo: how long the tap window lasts, and the seconds left while it runs.
     var tapSeconds = 10
+    /// How far the skip buttons move the song: 1 to 10 seconds, kept between launches.
+    var skipSeconds: Int = {
+        let v = UserDefaults.standard.integer(forKey: "feel.skipSeconds")
+        return (1...10).contains(v) ? v : 10
+    }() { didSet { UserDefaults.standard.set(skipSeconds, forKey: "feel.skipSeconds") } }
+    /// Moves the song `skipSeconds` back or ahead.
+    func skip(forward: Bool) {
+        let d = Double(skipSeconds) * (forward ? 1 : -1)
+        seek(to: min(max(current + d, 0), max(duration - 0.5, 0)))
+    }
     var tapRemaining: Int?
 
     /// AVPlayer, not AVAudioPlayer: only AVPlayer takes part in AirPlay 2, so holding the
