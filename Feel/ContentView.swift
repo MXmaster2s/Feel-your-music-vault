@@ -205,6 +205,7 @@ struct ContentView: View {
             }
         }
         .environment(\.feelArrived, arrived)
+        .buttonStyle(BeatButtonStyle())
         // Feel TV copies the screen while both apps are open.
         .modifier(MirrorSender(model: model))
         .onChange(of: flipped) { MirrorUI.shared.flipped = flipped }
@@ -369,6 +370,7 @@ private struct FrontFace: View {
                     .font(.system(size: 24, weight: .bold))
                     .italic()
                     .foregroundStyle(Palette.ink)
+                    .beatTap(color: Palette.ink, pad: 6)
                     .accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .trailing) { AppSettingsButton() }
@@ -417,6 +419,7 @@ private struct FrontFace: View {
                         .font(.system(size: 24, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(Palette.panInk)
+                        .beatTap()
                     Spacer()
                     Button { model.loop.toggle() } label: {
                         // The loop symbol keeps turning until looping is on.
@@ -435,7 +438,7 @@ private struct FrontFace: View {
                 }
                 FeelSlider(value: Binding(get: { model.current }, set: { model.seek(to: $0) }),
                            range: 0...max(model.duration, 0.1), label: "Seek", step: 5,
-                           valueText: fmt(model.current), onTouch: { sliderTouchedAt = Date() })
+                           valueText: fmt(model.current), onTouch: { sliderTouchedAt = Date() }, holdToMove: 0.8)
                 HStack {
                     Text("0:00")
                     Spacer()
@@ -489,6 +492,7 @@ private struct FrontFace: View {
                     Text("Skip")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.panDim)
+                        .beatTap()
                         .accessibilityHidden(true)
                     HStack(alignment: .center, spacing: 6) {
                         Button { model.skip(forward: false) } label: {
@@ -529,6 +533,7 @@ private struct FrontFace: View {
                     Text("Volume")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.panDim)
+                        .beatTap()
                     FeelSlider(value: Binding(get: { Double(model.volume) }, set: { model.volume = Float($0) }),
                                range: 0...1, label: "Volume", step: 0.1,
                                valueText: "\(Int(model.volume * 100)) percent", onTouch: { sliderTouchedAt = Date() })
@@ -687,17 +692,25 @@ private struct RoutePanel: View {
                 // room to the device's name (it was cut to "Spea…").
                 HStack(spacing: expanded ? 4 : 6) {
                     Image(systemName: icon).font(.system(size: 13))
-                    Text(name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if !expanded {
+                    if expanded {
+                        // Open: every device's whole name, one per line (never "Living Ro…").
+                        Text(name.replacingOccurrences(of: " + ", with: "\n"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text(name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
                     }
                 }
                 .foregroundStyle(.black)
                 .padding(.horizontal, expanded ? 8 : 12)
-                .frame(height: 32)
+                .padding(.vertical, expanded ? 7 : 0)
+                .frame(minHeight: 32)
                 .frame(maxWidth: .infinity)
                 .background(Palette.panInk, in: screenRounded(screen, inset: Inset.button))
             }
@@ -714,6 +727,7 @@ private struct RoutePanel: View {
                 Text("Playing on")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.panDim)
+                    .beatTap()
                     .accessibilityHidden(true)
                 // Only while Feel knows Feel TV is open on an Apple TV: opens the same device
                 // list, where that Apple TV is chosen.
@@ -732,9 +746,63 @@ private struct RoutePanel: View {
                     .accessibilityLabel("Feel TV is open on \(FeelTVLink.shared.connected?.displayName ?? "your Apple TV"). Choose it as the device")
                     .transition(.opacity)
                 }
+                // Feel TV and a Bluetooth device play together: Feel TV waits this long so both
+                // are heard at the same moment (Bluetooth is a little late).
+                if PlayerModel.shared.playsAlong {
+                    TVDelay(model: PlayerModel.shared)
+                        .transition(.opacity)
+                }
             }
         }
     }
+}
+
+/// Feel TV's delay behind the iPhone, 1 ms a tap; holding a button keeps counting.
+private struct TVDelay: View {
+    @Bindable var model: PlayerModel
+    var body: some View {
+        VStack(spacing: 4) {
+            Text("Feel TV delay")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.panDim)
+            HStack(spacing: 6) {
+                step(-1, "minus")
+                Text("\(model.tvDelayMs) ms")
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.panInk)
+                    .frame(minWidth: 52)
+                step(1, "plus")
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Feel TV delay")
+        .accessibilityValue("\(model.tvDelayMs) milliseconds")
+        .accessibilityAdjustableAction { dir in
+            model.tvDelayMs += dir == .increment ? 1 : -1
+        }
+    }
+    private func step(_ d: Int, _ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(Palette.panInk)
+            .frame(width: 30, height: 30)
+            .background(Palette.btnOff, in: Circle())
+            .onTapGesture { model.tvDelayMs += d }
+            // Held: 10 ms steps every tenth of a second.
+            .onLongPressGesture(minimumDuration: 0.4, perform: {}, onPressingChanged: { down in
+                repeatTask?.cancel()
+                guard down else { return }
+                repeatTask = Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    while !Task.isCancelled {
+                        model.tvDelayMs += d * 10
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+            })
+    }
+    @State private var repeatTask: Task<Void, Never>?
 }
 
 /// Holds the hidden system route picker so a normal SwiftUI button can open it.
@@ -782,7 +850,8 @@ private struct PressRing: View {
     var body: some View {
         if let press {
             TimelineView(.animation) { tl in
-                let f = min(max(tl.date.timeIntervalSince(press.start) / max(press.length, 0.1), 0), 1)
+                // Fills in half the time the press takes to reach the speaker (owner, 2.0).
+                let f = min(max(tl.date.timeIntervalSince(press.start) / max(press.length / 2, 0.1), 0), 1)
                 ZStack {
                     Circle().stroke(Color(white: 0.25), lineWidth: 2.5)
                     Circle()
@@ -878,6 +947,7 @@ private struct SongSearch: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .buttonStyle(.automatic)
         .onDisappear { stopSample() }
     }
 
@@ -974,7 +1044,13 @@ private struct FeelSlider: View {
     var step: Double
     var valueText: String
     var onTouch: () -> Void = {}
+    /// The song's timeline: only a hold of this many seconds on the knob lets it move, so a
+    /// touch on the line (or a brush of the knob) never moves the song by mistake.
+    var holdToMove: Double? = nil
     private let knob = CGSize(width: 27, height: 17)
+    @State private var touch: (id: Int, onKnob: Bool)? = nil
+    @State private var touchID = 0
+    @State private var armed = false
 
     var body: some View {
         GeometryReader { geo in
@@ -988,17 +1064,44 @@ private struct FeelSlider: View {
                     .fill(Color.white)
                     .frame(width: knob.width, height: knob.height)
                     .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .scaleEffect(armed ? 1.3 : 1)
+                    .animation(.spring(duration: 0.25), value: armed)
+                    .overlay {
+                        // The hold filling around the knob, then the knob lifts: it can move now.
+                        if let hold = holdToMove, let t = touch, t.onKnob, !armed {
+                            HoldRing(seconds: hold, id: t.id)
+                        }
+                    }
                     .offset(x: x)
             }
             .frame(maxHeight: .infinity)
             .transaction { $0.animation = nil }
             .contentShape(Rectangle())
             .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { g in
+                if let hold = holdToMove {
+                    if touch == nil {
+                        // Only a touch that starts on the knob counts.
+                        let onKnob = abs(g.startLocation.x - (x + knob.width / 2)) < knob.width / 2 + 12
+                        touchID += 1
+                        touch = (touchID, onKnob)
+                        if onKnob {
+                            let id = touchID
+                            Task {
+                                try? await Task.sleep(for: .seconds(hold))
+                                if touch?.id == id { armed = true; UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+                            }
+                        }
+                    }
+                    guard armed else { return }
+                }
                 onTouch()
                 let nf = min(max((g.location.x - knob.width / 2) / max(geo.size.width - knob.width, 1), 0), 1)
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { value = range.lowerBound + Double(nf) * span }
+            }.onEnded { _ in
+                touch = nil
+                armed = false
             })
         }
         .frame(height: 34)
@@ -1012,6 +1115,23 @@ private struct FeelSlider: View {
             @unknown default: break
             }
         }
+    }
+}
+
+/// A white line filling around the timeline's knob while it is held, before it can move.
+private struct HoldRing: View {
+    var seconds: Double
+    var id: Int
+    @State private var start = Date()
+    var body: some View {
+        TimelineView(.animation) { tl in
+            let f = min(tl.date.timeIntervalSince(start) / seconds, 1)
+            Capsule().trim(from: 0, to: f)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .padding(-4)
+        }
+        .id(id)
+        .allowsHitTesting(false)
     }
 }
 
@@ -1396,6 +1516,11 @@ private struct MarkdownText: View {
         var words: Int
     }
 
+    /// The word the Eye Tracking pointer (or a trackpad or Pencil hover) rests on, by its number
+    /// in the note; nil while nothing hovers.
+    @State private var hovered: Int?
+    @State private var frames: [Int: CGRect] = [:]
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Self.lines(source)) { l in
@@ -1403,35 +1528,68 @@ private struct MarkdownText: View {
                     if l.isEmpty {
                         Color.clear.frame(height: 4)
                     } else {
-                        Text(shaded(l))
-                            .font(.system(size: l.size, weight: l.weight))
-                            .lineSpacing(3)
-                            .padding(.top, l.size == 18 ? 6 : 0)
+                        WordFlow(spacing: l.size * 0.27, lineSpacing: 3) {
+                            ForEach(Array(Self.words(l.text).enumerated()), id: \.offset) { i, w in
+                                let g = l.wordsBefore + i
+                                Text(w)
+                                    .font(.system(size: l.size, weight: g == target ? .semibold : l.weight))
+                                    .foregroundStyle(color(g))
+                                    .background {
+                                        if g == target {
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(Palette.ink.opacity(0.08)).padding(-3)
+                                        }
+                                    }
+                                    .background(GeometryReader { geo in
+                                        Color.clear.preference(key: WordFrames.self, value: [g: geo.frame(in: .named("note"))])
+                                    })
+                            }
+                        }
+                        .padding(.top, l.size == 18 ? 6 : 0)
                     }
                 }
                 .id(l.id)
             }
         }
+        .coordinateSpace(name: "note")
+        .onPreferenceChange(WordFrames.self) { frames = $0 }
+        // Apple's Eye Tracking moves a pointer where you look: the word after the one it rests on
+        // is the one to read next, so it stands out and the words after it step back.
+        .onContinuousHover(coordinateSpace: .named("note")) { phase in
+            switch phase {
+            case .active(let p): hovered = frames.first { $0.value.insetBy(dx: -2, dy: -3).contains(p) }?.key ?? hovered
+            case .ended: hovered = nil
+            }
+        }
     }
 
-    /// The words after the lit ones are dimmed.
-    private func shaded(_ l: Line) -> AttributedString {
-        guard let lit else { return l.text }
-        let k = lit - l.wordsBefore
-        guard k < l.words else { return l.text }
-        var a = l.text
-        var count = 0, inWord = false
-        var cut = a.endIndex
-        for i in a.characters.indices {
-            let ws = a.characters[i].isWhitespace
-            if !ws && !inWord {
-                count += 1
-                if count > k { cut = i; break }
-            }
-            inWord = !ws
+    /// The word to read next: the one after the word being looked at.
+    private var target: Int? { hovered.map { $0 + 1 } }
+
+    /// Before the next word: as the song lights them. The next word: full ink. After it: dimmed.
+    private func color(_ g: Int) -> Color {
+        let dim = Palette.ink.opacity(0.3)
+        if let t = target {
+            if g > t { return dim }
+            if g == t { return Palette.ink }
         }
-        a[cut..<a.endIndex].foregroundColor = Palette.ink.opacity(0.3)
-        return a
+        if let lit, g >= lit { return dim }
+        return Palette.ink
+    }
+
+    /// A line's words, each keeping its own style (italic stays italic).
+    static func words(_ a: AttributedString) -> [AttributedString] {
+        var out: [AttributedString] = []
+        var startIdx: AttributedString.Index?
+        var i = a.startIndex
+        while i < a.endIndex {
+            let ws = a.characters[i].isWhitespace
+            if !ws && startIdx == nil { startIdx = i }
+            if ws, let s0 = startIdx { out.append(AttributedString(a[s0..<i])); startIdx = nil }
+            i = a.characters.index(after: i)
+        }
+        if let s0 = startIdx { out.append(AttributedString(a[s0..<a.endIndex])) }
+        return out
     }
 
     static func lines(_ source: String) -> [Line] {
@@ -1453,6 +1611,45 @@ private struct MarkdownText: View {
         return out
     }
 
+}
+
+/// Where each word of the note is drawn, by its number in the note.
+private struct WordFrames: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) { value.merge(nextValue()) { $1 } }
+}
+
+/// Words laid out like a paragraph: left to right, wrapping to the next row when full.
+private struct WordFlow: Layout {
+    var spacing: CGFloat
+    var lineSpacing: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews)
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: rows.last.map { $0.y + $0.height } ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for row in arrange(width: bounds.width, subviews) {
+            for (i, x) in zip(row.items, row.xs) {
+                subviews[i].place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + row.y), proposal: .unspecified)
+            }
+        }
+    }
+    private struct Row { var items: [Int] = []; var xs: [CGFloat] = []; var width: CGFloat = 0; var y: CGFloat = 0; var height: CGFloat = 0 }
+    private func arrange(width: CGFloat, _ subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for (i, v) in subviews.enumerated() {
+            let size = v.sizeThatFits(.unspecified)
+            var r = rows[rows.count - 1]
+            let x = r.items.isEmpty ? 0 : r.width + spacing
+            if !r.items.isEmpty && x + size.width > width {
+                rows.append(Row(items: [i], xs: [0], width: size.width, y: r.y + r.height + lineSpacing, height: size.height))
+            } else {
+                r.items.append(i); r.xs.append(x); r.width = x + size.width; r.height = max(r.height, size.height)
+                rows[rows.count - 1] = r
+            }
+        }
+        return rows
+    }
 }
 
 /// A bright light from the "Playing on" button to the Dynamic Island, then a flash that
@@ -1621,6 +1818,7 @@ private struct BackFace: View {
                         VStack(alignment: .leading, spacing: 18) {
                             goalField
                             steps
+                            currentGoal
                             pastGoals
                         }
                     } else {
@@ -1646,6 +1844,7 @@ private struct BackFace: View {
             }
             .padding(Space.insideCard)
         }
+        .buttonStyle(BeatButtonStyle(color: Palette.ink))
         .overlay(alignment: .topLeading) { if showTips { tips } }
         .contentShape(Rectangle())
         // A tap outside the field turns the card back (and puts the keyboard away).
@@ -1770,31 +1969,58 @@ private struct BackFace: View {
         draft = model.goal
     }
 
-    /// Enter on the keyboard: the goal is set, the song starts only if it is not already
-    /// playing (never from the beginning again), and the card shows the song's lyrics with
-    /// two tips: back to the goal, and back to the player.
+    /// Enter on the keyboard: the goal is set and the keyboard goes down; the song starts only if
+    /// it is not already playing (never from the beginning again). The card stays on the goal;
+    /// a tip at the lyrics symbol says where the song's words are.
     private func submit() {
         save()
         guard !model.goal.isEmpty else { return }
         if !model.isPlaying && model.duration > 0 { model.togglePlay() }
-        withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = .lyrics }
-        withAnimation(.easeOut(duration: 0.3).delay(0.35)) { showTips = true }
+        withAnimation(.easeOut(duration: 0.3).delay(0.2)) { showTips = true }
         Task {
             try? await Task.sleep(for: .seconds(7))
             withAnimation(.easeOut(duration: 0.3)) { showTips = false }
         }
     }
 
-    /// Two small notes under the top left symbol: where the goal is, and how to reach the player.
+    /// A small note under the top left symbol: the song's words are behind it.
     private var tips: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Tip(text: "Tap \(Image(systemName: "target")) to flip to set your goal")
-            Tip(text: "Tap the card to flip to the Feel player", arrow: false)
-        }
+        Tip(text: "Tap to enter")
         .padding(.top, Space.insideCard + 40)
         .padding(.leading, Space.insideCard - 4)
         .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topLeading)))
         .allowsHitTesting(false)
+    }
+
+    /// The goal being worked on, in its own card with the beat border running round it; the done
+    /// button on the right moves it to the past goals.
+    @ViewBuilder private var currentGoal: some View {
+        if !model.goal.isEmpty {
+            HStack(alignment: .center, spacing: 10) {
+                Text(model.goal)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { model.completeGoal(); draft = "" }
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Mark goal as done")
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay { BeatRingLine(start: nil, lap: model.ringLap, color: Palette.ink, radius: 16) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Your goal: \(model.goal)")
+        }
     }
 
     /// Goals set before the current one, newest first; each can be removed.
@@ -1807,10 +2033,16 @@ private struct BackFace: View {
                 ForEach(model.pastGoals) { g in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(g.text)
-                                .font(.system(size: 15))
-                                .foregroundStyle(Palette.soft)
-                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if g.done == true {
+                                    Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+                                        .accessibilityLabel("Done")
+                                }
+                                Text(g.text)
+                                    .font(.system(size: 15))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(Palette.soft)
                             Text(g.date.formatted(date: .abbreviated, time: .shortened))
                                 .font(.system(size: 12))
                                 .foregroundStyle(Palette.soft.opacity(0.7))

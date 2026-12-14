@@ -51,12 +51,20 @@ final class PlayerModel {
         var id = UUID()
         var text: String
         var date: Date
+        /// Marked done with the current goal card's done button (nil or false: replaced by a new goal).
+        var done: Bool? = nil
     }
     var pastGoals: [PastGoal] = (UserDefaults.standard.data(forKey: "feel.pastGoals")
         .flatMap { try? JSONDecoder().decode([PastGoal].self, from: $0) }) ?? [] {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(pastGoals), forKey: "feel.pastGoals") }
     }
     func removePastGoal(_ g: PastGoal) { pastGoals.removeAll { $0.id == g.id } }
+    /// The current goal is done: it joins the past goals, marked done, and the field is free.
+    func completeGoal() {
+        guard !goal.isEmpty else { return }
+        pastGoals.insert(PastGoal(text: goal, date: Date(), done: true), at: 0)
+        goal = ""
+    }
 
     func setGoal(_ text: String) {
         let old = goal
@@ -105,6 +113,38 @@ final class PlayerModel {
     var currentTrack: URL?
     /// Where the sound is going right now (iPhone speaker, AirPods, a Bluetooth speaker…).
     var outputName = "iPhone"
+
+    // MARK: Feel TV plays along
+
+    /// The iPhone's sound goes to a Bluetooth device. With Feel TV playing the song too, both
+    /// play together (iOS sends an app's sound to one output only, so the Apple TV plays its
+    /// own copy through Feel TV).
+    var onBluetooth: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0.portType)
+        }
+    }
+    /// Feel TV and the iPhone's Bluetooth device both play the song.
+    var playsAlong: Bool { FeelTVLink.shared.soundOnTV && onBluetooth }
+    /// How far Feel TV plays behind the iPhone, in milliseconds (0-1000, 1 ms steps), to match
+    /// the Bluetooth device's lag.
+    var tvDelayMs: Int = UserDefaults.standard.object(forKey: "feel.tvDelayMs") as? Int ?? 150 {
+        didSet {
+            tvDelayMs = min(max(tvDelayMs, 0), 1000)
+            UserDefaults.standard.set(tvDelayMs, forKey: "feel.tvDelayMs")
+            // Heard at once: Feel TV moves to the new distance behind the iPhone.
+            if tvDelayMs != oldValue, playsAlong, isPlaying, let p = player {
+                FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(Self.seconds(p.currentTime()))))
+            }
+        }
+    }
+    /// Where Feel TV should be when the iPhone is at `t`: behind by the delay while both play.
+    func tvPosition(_ t: Double) -> Double { playsAlong ? max(0, t - Double(tvDelayMs) / 1000) : t }
+    /// The iPhone is heard unless Feel TV alone has the sound.
+    private func applyTVVolume() {
+        guard FeelTVLink.shared.soundOnTV else { return }
+        player?.volume = onBluetooth ? 1 : 0
+    }
     var outputIcon = "iphone" { didSet { if outputIcon != oldValue { updateLive() } } }
     /// Goes up each time the person picks a folder or file (not the bundled copy).
     var loadCount = 0
@@ -151,6 +191,14 @@ final class PlayerModel {
     // row 1 on then off (halves), row 2 lights 3 then 6 (halves), row 3 lights 2, 4, 6 (thirds).
     @ObservationIgnored private var beatStart: TimeInterval = 0
     @ObservationIgnored private var beatLen: TimeInterval = 0.5
+    /// One lap of the beat border around a button or text: the song's beat, halved or doubled
+    /// into 0.45-0.9 s, so the animations across Feel move with the music and never take a second.
+    var ringLap: TimeInterval {
+        var l = beatLen > 0 ? beatLen : 0.5
+        while l > 0.9 { l /= 2 }
+        while l < 0.45 { l *= 2 }
+        return l
+    }
     @ObservationIgnored private var analysisID = 0
     @ObservationIgnored private var avg: Float = 0
     @ObservationIgnored private var dev: Float = 0
@@ -229,13 +277,13 @@ final class PlayerModel {
     /// running silently, in step, so its screen and controls work as always.
     private func startOnTV() {
         let link = FeelTVLink.shared
-        player?.volume = 0
+        applyTVVolume()
         airPlayArrivals += 1
         // Feel TV plays its own light before the music starts; it only needs the song.
         if let f = playFile { link.sendSong(f, name: trackName) }
         link.send(TVMessage(kind: .loop, loop: loop))
         link.send(TVMessage(kind: .volume, volume: volume))
-        if isPlaying { link.send(TVMessage(kind: .play, position: current)) } else { togglePlay() }
+        if isPlaying { link.send(TVMessage(kind: .play, position: tvPosition(current))) } else { togglePlay() }
     }
 
     func routePickerClosed() {
@@ -397,6 +445,7 @@ final class PlayerModel {
 
     /// Reads the current output; the system route picker changes it, this only reports it.
     func updateRoute() {
+        applyTVVolume()
         let outs = AVAudioSession.sharedInstance().currentRoute.outputs
         let out = outs.first
         outputName = out?.portName ?? "iPhone"
@@ -687,7 +736,7 @@ final class PlayerModel {
         if isPlaying {
             p.pause()
             isPlaying = false
-            FeelTVLink.shared.send(TVMessage(kind: .pause, position: Self.seconds(p.currentTime())))
+            FeelTVLink.shared.send(TVMessage(kind: .pause, position: tvPosition(Self.seconds(p.currentTime()))))
             if tapRemaining == nil { stopTimer() }
             lit = [0, 0, 0]
             // Sound already sent to an AirPlay device keeps playing for its buffer's length.
@@ -703,7 +752,7 @@ final class PlayerModel {
                 await Task.detached { try? AVAudioSession.sharedInstance().setActive(true) }.value
                 guard isPlaying, player === p else { return }
                 p.play()
-                FeelTVLink.shared.send(TVMessage(kind: .play, position: Self.seconds(p.currentTime())))
+                FeelTVLink.shared.send(TVMessage(kind: .play, position: tvPosition(Self.seconds(p.currentTime()))))
                 if let np = nowPlaying { Task { _ = await np.becomeActiveIfPossible() } }
                 startTimer()
                 settle(start: start, wait: Date().timeIntervalSince(start) + Self.outputWait())
@@ -748,7 +797,7 @@ final class PlayerModel {
     @ObservationIgnored private var seekLiveTask: Task<Void, Never>?
 
     func seek(to t: TimeInterval) {
-        FeelTVLink.shared.send(TVMessage(kind: .seek, position: t))
+        FeelTVLink.shared.send(TVMessage(kind: .seek, position: tvPosition(t)))
         // The widget's time follows once the line stops moving (not on every step of a drag).
         seekLiveTask?.cancel()
         seekLiveTask = Task {
