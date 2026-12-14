@@ -521,6 +521,13 @@ final class PlayerModel {
         loadCount += 1
     }
 
+    /// One of Rohit's songs, bought in Feel: plays on loop, as the purchase promises.
+    func playOriginal(_ url: URL) {
+        openAudio(url)
+        loop = true
+        if !isPlaying { togglePlay() }
+    }
+
     private func loadAudio(url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         loadAudio(data: data, url: url)

@@ -62,6 +62,15 @@ targets:
           if [ "$CONFIGURATION" = "Debug" ] && [ -f "$SRCROOT/DevOnly/see-the-music.mp3" ]; then
             cp "$SRCROOT/DevOnly/see-the-music.mp3" "$SRCROOT/DevOnly/hear-the-lyrics.md" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
           fi
+      # Rohit's songs sold inside Feel ($2 each, for life): in every build, locked until bought.
+      # Kept out of the public code; a build without the folder simply shows no songs to buy.
+      - name: Copy Rohit's songs if present
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ -d "$SRCROOT/Originals" ]; then
+            mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals"
+            cp "$SRCROOT"/Originals/*.mp3 "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals/"
+          fi
   FeelActivity:
     type: app-extension
     platform: iOS

@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -124,7 +125,7 @@ struct ContentView: View {
             Palette.bg.ignoresSafeArea()
             ZStack {
                 FrontFace(model: model, flip: { flipped.toggle() }, pick: { folder in
-                    if !folder && !model.folderTracks.isEmpty {
+                    if !folder && (!model.folderTracks.isEmpty || !Store.originalsInApp.isEmpty) {
                         model.refreshVault()
                         FilePicker.whenFree { searchingSongs = true }
                         return
@@ -216,7 +217,7 @@ struct ContentView: View {
                 case "folder":
                     openPicker(true)
                 case "mp3":
-                    if model.folderTracks.isEmpty {
+                    if model.folderTracks.isEmpty && Store.originalsInApp.isEmpty {
                         openPicker(false)
                     } else {
                         model.refreshVault()
@@ -244,7 +245,10 @@ struct ContentView: View {
             }
         }) {
             SongSearch(tracks: model.folderTracks, current: model.currentTrack,
-                       choose: { model.openTrack($0, play: true) }, browse: { browseAfterSearch = true })
+                       choose: { model.openTrack($0, play: true) },
+                       playOriginal: { model.playOriginal($0) },
+                       pauseMain: { if model.isPlaying { model.togglePlay() } },
+                       browse: { browseAfterSearch = true })
         }
         // The hidden system volume control the Volume line moves (see SystemVolume).
         .background(VolumeHost().frame(width: 1, height: 1))
@@ -785,43 +789,69 @@ private struct PressRing: View {
     }
 }
 
-/// "Pick an MP3 file" while a folder is open: that folder's songs, searchable by name.
-/// "Files" opens the system picker for a song anywhere else.
+/// "Pick an MP3 file": the open folder's songs, searchable by name, and Rohit's own songs to buy
+/// ($2 each, for life). "Files" opens the system picker for a song anywhere else.
 private struct SongSearch: View {
     var tracks: [URL]
     var current: URL?
     var choose: (URL) -> Void
+    var playOriginal: (URL) -> Void
+    var pauseMain: () -> Void
     var browse: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(Store.self) private var store
     @State private var query = ""
+    /// The 15-second sample playing, if any.
+    @State private var sampling: String?
+    @State private var sampler: AVAudioPlayer?
+    @State private var buying: String?
 
-    private var shown: [URL] {
+    private func matches(_ name: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? tracks : tracks.filter { $0.lastPathComponent.localizedStandardContains(q) }
+        return q.isEmpty || name.localizedStandardContains(q)
     }
+    private var shown: [URL] { tracks.filter { matches($0.lastPathComponent) } }
+    private var originals: [Store.Original] { Store.originalsInApp.filter { matches($0.title) } }
 
     var body: some View {
         NavigationStack {
-            List(shown, id: \.self) { track in
-                Button {
-                    choose(track)
-                    dismiss()
-                } label: {
-                    HStack {
-                        Text(track.deletingPathExtension().lastPathComponent)
-                            .foregroundStyle(Color.primary)
-                        Spacer()
-                        if track == current {
-                            Image(systemName: "checkmark").foregroundStyle(Color.primary)
+            List {
+                if !shown.isEmpty {
+                    Section(tracks.isEmpty ? "" : "Your folder") {
+                        ForEach(shown, id: \.self) { track in
+                            Button {
+                                choose(track)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(track.deletingPathExtension().lastPathComponent)
+                                        .foregroundStyle(Color.primary)
+                                    Spacer()
+                                    if track == current {
+                                        Image(systemName: "checkmark").foregroundStyle(Color.primary)
+                                    }
+                                }
+                            }
+                            .accessibilityAddTraits(track == current ? .isSelected : [])
                         }
                     }
                 }
-                .accessibilityAddTraits(track == current ? .isSelected : [])
+                if !originals.isEmpty {
+                    Section {
+                        ForEach(originals) { song in originalRow(song) }
+                    } header: {
+                        Text("Songs by Rohit")
+                    } footer: {
+                        Text(store.canPay
+                             ? "Made by Rohit, Feel's maker, with ElevenLabs. Buy a song once and it is yours to loop in Feel for life. Tap the circle for a 15-second sample."
+                             : "Purchases are turned off for this Apple Account (Screen Time or a managed device).")
+                    }
+                }
             }
             .overlay {
-                if shown.isEmpty { ContentUnavailableView.search(text: query) }
+                if shown.isEmpty && originals.isEmpty { ContentUnavailableView.search(text: query) }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search this folder")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search songs")
             .navigationTitle("Pick an MP3 file")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -837,6 +867,91 @@ private struct SongSearch: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { stopSample() }
+    }
+
+    @ViewBuilder private func originalRow(_ song: Store.Original) -> some View {
+        let owned = store.ownedSongs.contains(song.id)
+        HStack(spacing: 12) {
+            if owned {
+                Button {
+                    if let url = song.url { playOriginal(url) }
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(song.title).foregroundStyle(Color.primary)
+                        Spacer()
+                        if current?.lastPathComponent == song.url?.lastPathComponent {
+                            Image(systemName: "checkmark").foregroundStyle(Color.primary)
+                        } else {
+                            Image(systemName: "repeat").foregroundStyle(Color.secondary)
+                        }
+                    }
+                }
+                .accessibilityHint("Plays on loop")
+            } else {
+                Button { toggleSample(song) } label: {
+                    Image(systemName: sampling == song.id ? "stop.circle.fill" : "play.circle")
+                        .font(.title2)
+                        .foregroundStyle(Color.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(sampling == song.id ? "Stop sample" : "Play 15-second sample of \(song.title)")
+                Text(song.title)
+                Spacer()
+                if let product = store.songs[song.id] {
+                    Button {
+                        Task {
+                            stopSample()
+                            buying = song.id
+                            let done = await store.purchase(product)
+                            buying = nil
+                            if done, let url = song.url {
+                                playOriginal(url)
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if buying == song.id {
+                            ProgressView()
+                        } else {
+                            Text(product.displayPrice).fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color.primary)
+                    .disabled(!store.canPay || buying != nil)
+                    .accessibilityLabel("Buy \(song.title) for \(product.displayPrice)")
+                } else if store.checked {
+                    // The App Store did not answer for this song (offline, or not on sale here).
+                    Text("Unavailable").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ProgressView()
+                }
+            }
+        }
+    }
+
+    private func toggleSample(_ song: Store.Original) {
+        if sampling == song.id { stopSample(); return }
+        stopSample()
+        guard let url = song.url, let p = try? AVAudioPlayer(contentsOf: url) else { return }
+        pauseMain()
+        sampler = p
+        sampling = song.id
+        p.play()
+        let id = song.id
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            if sampling == id { stopSample() }
+        }
+    }
+
+    private func stopSample() {
+        sampler?.stop()
+        sampler = nil
+        sampling = nil
     }
 }
 

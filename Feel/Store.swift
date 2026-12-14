@@ -12,6 +12,26 @@ final class Store {
     static let productID = "fyi.roh.feel.monthly"
     static let lifetimeID = "fyi.roh.feel.lifetime"
 
+    /// Rohit's own songs, made with ElevenLabs: $2 each, bought once and kept for life. The
+    /// files ship inside Feel (Originals/) and play only once bought.
+    struct Original: Identifiable, Hashable {
+        let id: String
+        let title: String
+        /// The file inside the app, or nil when this build does not carry it.
+        var url: URL? { Bundle.main.url(forResource: title, withExtension: "mp3", subdirectory: "Originals") }
+    }
+    static let originals: [Original] = [
+        .init(id: "fyi.roh.feel.song.sunlight_through_the_trees", title: "Sunlight Through the Trees"),
+        .init(id: "fyi.roh.feel.song.ascend_through_knowing", title: "Ascend Through Knowing"),
+        .init(id: "fyi.roh.feel.song.mirror_of_nobility", title: "Mirror of Nobility"),
+    ]
+    /// The songs this build carries.
+    static var originalsInApp: [Original] { originals.filter { $0.url != nil } }
+    /// Each song's product, by product ID (for its price in the buyer's currency).
+    var songs: [String: Product] = [:]
+    /// The songs this Apple Account owns.
+    var ownedSongs: Set<String> = []
+
     /// The monthly subscription.
     var product: Product?
     /// Lifetime: one payment, never renews.
@@ -51,9 +71,10 @@ final class Store {
     func load() async {
         message = nil
         do {
-            let all = try await Product.products(for: [Self.productID, Self.lifetimeID])
+            let all = try await Product.products(for: [Self.productID, Self.lifetimeID] + Self.originals.map(\.id))
             product = all.first { $0.id == Self.productID }
             lifetime = all.first { $0.id == Self.lifetimeID }
+            songs = Dictionary(uniqueKeysWithValues: all.filter { p in Self.originals.contains { $0.id == p.id } }.map { ($0.id, $0) })
             if let sub = product?.subscription { eligibleForTrial = await sub.isEligibleForIntroOffer }
         } catch {}
         if product == nil { message = "Feel couldn't reach the App Store. Check your connection and try again." }
@@ -64,9 +85,12 @@ final class Store {
         var active = false
         var forLife = false
         var trialEnd: Date?
+        var owned: Set<String> = []
         for await result in Transaction.currentEntitlements {
             guard case .verified(let t) = result, t.revocationDate == nil else { continue }
-            if t.productID == Self.lifetimeID {
+            if Self.originals.contains(where: { $0.id == t.productID }) {
+                owned.insert(t.productID)
+            } else if t.productID == Self.lifetimeID {
                 forLife = true
             } else if t.productID == Self.productID, (t.expirationDate ?? .distantFuture) > Date() {
                 active = true
@@ -74,6 +98,7 @@ final class Store {
             }
         }
         ownsLifetime = forLife
+        ownedSongs = owned
         isSubscribed = active || forLife
         checked = true
         await scheduleTrialReminder(endingAt: trialEnd)
@@ -114,8 +139,10 @@ final class Store {
         }
     }
 
-    func purchase(_ chosen: Product? = nil) async {
-        guard let product = chosen ?? product else { return }
+    /// Buys the chosen product (the monthly plan when none is given). True once it is owned.
+    @discardableResult
+    func purchase(_ chosen: Product? = nil) async -> Bool {
+        guard let product = chosen ?? product else { return false }
         busy = true
         defer { busy = false }
         do {
@@ -123,6 +150,7 @@ final class Store {
             case .success(let verification):
                 if case .verified(let t) = verification { await t.finish() }
                 await refresh()
+                return true
             case .pending:
                 message = "Your purchase is waiting for approval."
             case .userCancelled:
@@ -133,6 +161,7 @@ final class Store {
         } catch {
             message = "The purchase didn't go through. Please try again."
         }
+        return false
     }
 
     func restore() async {
