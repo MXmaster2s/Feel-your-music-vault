@@ -9,7 +9,6 @@ struct Paywall: View {
     @Environment(\.screenCorner) private var screen
     private let terms = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
     private let privacy = URL(string: "https://feelmusic.app/privacy/")!
-    private let freeYear = URL(string: "https://feelmusic.app/review-feel-for-free")!
     @State private var redeeming = false
 
     var body: some View {
@@ -71,8 +70,7 @@ struct Paywall: View {
         }
     }
 
-    /// A field-like button that opens Apple's code sheet, and next to it the page that explains
-    /// how to earn a free year.
+    /// A field-like button that opens Apple's code sheet.
     private var codeRow: some View {
         HStack(spacing: 12) {
             Button { redeeming = true } label: {
@@ -89,13 +87,6 @@ struct Paywall: View {
                 .overlay(Capsule().stroke(Color(white: 0.25), lineWidth: 1))
             }
             .accessibilityHint("Opens Apple's sheet to enter an offer code")
-            Link(destination: freeYear) {
-                (Text("Get ") + Text("Feel").italic() + Text(" free for 12 months"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .underline()
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.white)
-            }
         }
     }
 

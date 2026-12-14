@@ -43,7 +43,7 @@
 		<string>_feeltv._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on and to play on Feel on your Apple TV.</string>
+	<string>Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

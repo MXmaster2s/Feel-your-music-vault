@@ -2,7 +2,7 @@ import Observation
 import StoreKit
 import UserNotifications
 
-/// Feel's one subscription: $3.00 a month after a 7-day free trial (set in App Store Connect).
+/// Feel's one subscription: $4.99 a month (US; Apple sets the other regions) after a 7-day free trial (set in App Store Connect).
 /// Apple takes the commitment, runs the trial and charges when it ends; the app only asks
 /// StoreKit whether the subscription is active.
 @MainActor

@@ -30,6 +30,10 @@ final class FeelTVLink {
         }
     }
 
+    /// Feel TV is on the App Store. Until it is, the iPhone app never mentions it (the guide,
+    /// the reminder to install it); the link itself still works with a Feel TV built from source.
+    static let onAppStore = false
+
     /// Apple TVs with Feel TV open right now.
     private(set) var tvs: [TV] = []
     /// The Feel TV copying the iPhone's screen (connected by itself while both apps are open).
@@ -220,6 +224,7 @@ final class FeelTVLink {
     /// and Feel TV is not open on the network, a notification suggests opening (or installing)
     /// it. The iPhone cannot tell "not installed" from "not open", so it says both.
     func remindIfAppleTVWithoutFeelTV(outputIcon: @escaping () -> String) {
+        guard FeelTVLink.onAppStore else { return }
         Task {
             try? await Task.sleep(for: .seconds(5))
             let onAirPlay = AVAudioRouteCheck.isAirPlay

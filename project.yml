@@ -34,7 +34,7 @@ targets:
         UIBackgroundModes: [audio]
         # Declares long-form audio before Feel runs: AirPlay 2 suggestions and HomePod hand-off use it.
         AVInitialRouteSharingPolicy: LongFormAudio
-        NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on and to play on Feel on your Apple TV.
+        NSLocalNetworkUsageDescription: Feel finds the speakers and TVs on your Wi-Fi, to name the one your song plays on.
         NSBonjourServices: [_airplay._tcp, _feeltv._tcp]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
