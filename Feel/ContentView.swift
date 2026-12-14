@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 // MARK: Colours (black, white and greys only)
 
-private func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+fileprivate func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
     func c(_ v: UInt32) -> UIColor {
         UIColor(red: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
                 blue: CGFloat(v & 0xff) / 255, alpha: 1)
@@ -13,7 +13,7 @@ private func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
     return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? c(dark) : c(light) })
 }
 
-private enum Palette {
+enum Palette {
     static let bg = dyn(0xf2f2f2, 0x0d0d0d)
     static let card = dyn(0xffffff, 0x181818)
     static let line = dyn(0xd4d4d4, 0x333333)
@@ -119,6 +119,13 @@ struct ContentView: View {
     /// The parts fly in once per launch, after the intro.
     @State private var arrived = false
     @State private var launched = false
+    /// The bought song's film: how far the screen is pulled down, and whether it is open.
+    @State private var filmPull: CGFloat = 0
+    @State private var filmOpen = false
+    /// The song playing is a bought song with its film in Feel.
+    private var hasFilm: Bool {
+        Store.originalsInApp.contains { $0.video != nil && $0.url?.lastPathComponent == model.currentTrack?.lastPathComponent }
+    }
 
     var body: some View {
         ZStack {
@@ -190,7 +197,37 @@ struct ContentView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .zIndex(3)
+
+            if filmPull > 0 || filmOpen {
+                SongFilm(model: model, pull: filmPull, open: filmOpen) {
+                    // Back into the island: the screen shrinks to a small black island, then it is gone.
+                    withAnimation(.spring(duration: 0.45, bounce: 0.05)) { filmOpen = false; filmPull = 0.2 }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(420))
+                        withAnimation(.easeIn(duration: 0.25)) { filmPull = 0.001 }
+                        try? await Task.sleep(for: .milliseconds(260))
+                        filmPull = 0
+                    }
+                }
+                .zIndex(4)
+            }
         }
+        // A bought song with its film: pull the screen down from its top half.
+        .simultaneousGesture(DragGesture(minimumDistance: 15, coordinateSpace: .global)
+            .onChanged { g in
+                guard hasFilm, !flipped, lightsRow == nil, !filmOpen,
+                      g.startLocation.y < 420, g.translation.height > 0,
+                      abs(g.translation.height) > abs(g.translation.width) else { return }
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { filmPull = g.translation.height / 260 }
+            }
+            .onEnded { g in
+                guard filmPull > 0 else { return }
+                withAnimation(.spring(duration: 0.6, bounce: 0.08)) {
+                    if filmPull > 0.45 { filmOpen = true } else { filmPull = 0 }
+                }
+                if filmOpen || filmPull > 0.45 { filmPull = 0 }
+            })
         // Feel's Live Activity: started while the app is open, so going to the Home Screen
         // closes the app into the Dynamic Island (and puts it on the Lock Screen and in
         // Notification Center), with Play/Pause there.
@@ -556,7 +593,12 @@ private struct FrontFace: View {
                     pick(false)
                 }
                 RoutePanel(name: model.outputName, icon: model.outputIcon, expanded: folderExpanded,
-                           autoOpen: $autoOpenRoutes)
+                           autoOpen: $autoOpenRoutes, onDelaySet: {
+                               withAnimation(.spring(duration: 0.45)) {
+                                   model.showTVDelay = false
+                                   folderExpanded = false
+                               }
+                           })
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onRouteFrame($0) }
                     .frame(maxWidth: .infinity)
             }
@@ -590,7 +632,7 @@ private struct FrontFace: View {
         }
         .padding(.horizontal, Space.panelSides)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(height: folderExpanded ? 138 + 2 * Space.panelTopBottom - 16 : 32 + 2 * Space.panelTopBottom)
+        .frame(height: folderExpanded ? 138 + 2 * Space.panelTopBottom - 16 + (model.showTVDelay ? 64 : 0) : 32 + 2 * Space.panelTopBottom)
         .clipped()
         .background(Palette.pan, in: screenRounded(screen, inset: Inset.panel))
         .contentShape(Rectangle())
@@ -613,8 +655,13 @@ private struct FrontFace: View {
             repeat {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
-            } while model.routePickerOpen || FilePicker.somethingOnScreen
+            } while model.routePickerOpen || FilePicker.somethingOnScreen || model.showTVDelay
             withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
+        }
+        // Feel TV and Bluetooth started together: the card opens on the delay and stays open
+        // until the tick sets it.
+        .onChange(of: model.showTVDelay) {
+            if model.showTVDelay { withAnimation(.spring(duration: 0.45)) { showFreq = false; folderExpanded = true } }
         }
         .onChange(of: model.loadCount) {
             withAnimation(.spring(duration: 0.45)) { folderExpanded = false }
@@ -683,6 +730,8 @@ private struct RoutePanel: View {
     var expanded: Bool
     /// Opens the system device list by itself once (from the Live Activity's Bluetooth button).
     @Binding var autoOpen: Bool
+    /// The tick beside Feel TV's delay: set, and the card closes.
+    var onDelaySet: () -> Void = {}
     @State private var trigger = RouteTrigger()
     @Environment(\.screenCorner) private var screen
     var body: some View {
@@ -693,12 +742,16 @@ private struct RoutePanel: View {
                 HStack(spacing: expanded ? 4 : 6) {
                     Image(systemName: icon).font(.system(size: 13))
                     if expanded {
-                        // Open: every device's whole name, one per line (never "Living Ro…").
-                        Text(name.replacingOccurrences(of: " + ", with: "\n"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .minimumScaleFactor(0.8)
+                        // Open: every device's whole name, one per line, shrinking to fit the
+                        // column rather than breaking a word ("Sp-eak-er") or cutting it ("Living Ro…").
+                        VStack(spacing: 1) {
+                            ForEach(name.components(separatedBy: " + "), id: \.self) { n in
+                                Text(n)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.5)
+                            }
+                        }
                     } else {
                         Text(name)
                             .font(.system(size: 13, weight: .semibold))
@@ -735,10 +788,10 @@ private struct RoutePanel: View {
                     Button { trigger.show() } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "appletv.fill").font(.system(size: 12))
-                            Text("Feel TV").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            Text("Feel TV").font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5)
                         }
                         .foregroundStyle(Palette.panInk)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 8)
                         .frame(height: 30)
                         .frame(maxWidth: .infinity)
                         .background(Palette.btnOff, in: screenRounded(screen, inset: Inset.button))
@@ -748,8 +801,8 @@ private struct RoutePanel: View {
                 }
                 // Feel TV and a Bluetooth device play together: Feel TV waits this long so both
                 // are heard at the same moment (Bluetooth is a little late).
-                if PlayerModel.shared.playsAlong {
-                    TVDelay(model: PlayerModel.shared)
+                if PlayerModel.shared.showTVDelay {
+                    TVDelay(model: PlayerModel.shared, done: onDelaySet)
                         .transition(.opacity)
                 }
             }
@@ -760,6 +813,7 @@ private struct RoutePanel: View {
 /// Feel TV's delay behind the iPhone, 1 ms a tap; holding a button keeps counting.
 private struct TVDelay: View {
     @Bindable var model: PlayerModel
+    var done: () -> Void
     var body: some View {
         VStack(spacing: 4) {
             Text("Feel TV delay")
@@ -773,9 +827,17 @@ private struct TVDelay: View {
                     .foregroundStyle(Palette.panInk)
                     .frame(minWidth: 52)
                 step(1, "plus")
+                Button(action: done) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 30, height: 30)
+                        .background(Palette.panInk, in: Circle())
+                }
+                .accessibilityLabel("Set Feel TV delay")
             }
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Feel TV delay")
         .accessibilityValue("\(model.tvDelayMs) milliseconds")
         .accessibilityAdjustableAction { dir in
@@ -851,7 +913,8 @@ private struct PressRing: View {
         if let press {
             TimelineView(.animation) { tl in
                 // Fills in half the time the press takes to reach the speaker (owner, 2.0).
-                let f = min(max(tl.date.timeIntervalSince(press.start) / max(press.length / 2, 0.1), 0), 1)
+                let p = min(max(tl.date.timeIntervalSince(press.start) / max(press.length / 2, 0.1), 0), 1)
+                let f = press.reverse ? 1 - p : p
                 ZStack {
                     Circle().stroke(Color(white: 0.25), lineWidth: 2.5)
                     Circle()
@@ -1505,6 +1568,8 @@ private struct Disk: View {
 private struct MarkdownText: View {
     var source: String
     var lit: Int? = nil
+    /// Follow the Eye Tracking pointer (the eye on hear the lyrics); off: no next-word highlight.
+    var follow = false
 
     struct Line: Identifiable {
         var id: Int
@@ -1522,13 +1587,15 @@ private struct MarkdownText: View {
     @State private var frames: [Int: CGRect] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // Wide gaps between lines: Eye Tracking rests more surely on a word with room around it
+        // (Apple: give gaze targets generous size and spacing).
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(Self.lines(source)) { l in
                 Group {
                     if l.isEmpty {
                         Color.clear.frame(height: 4)
                     } else {
-                        WordFlow(spacing: l.size * 0.27, lineSpacing: 3) {
+                        WordFlow(spacing: l.size * 0.3, lineSpacing: 12) {
                             ForEach(Array(Self.words(l.text).enumerated()), id: \.offset) { i, w in
                                 let g = l.wordsBefore + i
                                 Text(w)
@@ -1557,7 +1624,9 @@ private struct MarkdownText: View {
         // is the one to read next, so it stands out and the words after it step back.
         .onContinuousHover(coordinateSpace: .named("note")) { phase in
             switch phase {
-            case .active(let p): hovered = frames.first { $0.value.insetBy(dx: -2, dy: -3).contains(p) }?.key ?? hovered
+            case .active(let p):
+                guard follow else { hovered = nil; return }
+                hovered = frames.first { $0.value.insetBy(dx: -3, dy: -6).contains(p) }?.key ?? hovered
             case .ended: hovered = nil
             }
         }
@@ -1810,7 +1879,13 @@ private struct BackFace: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(Palette.ink)
                 .frame(maxWidth: .infinity)
-                .overlay(alignment: .leading) { pageButton.offset(x: -8) }
+                .overlay(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        pageButton
+                        if page == .lyrics { eyeButton }
+                    }
+                    .offset(x: -8)
+                }
                 .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
                 .arrive()
                 ScrollView {
@@ -1822,7 +1897,8 @@ private struct BackFace: View {
                             pastGoals
                         }
                     } else {
-                        MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text, lit: lit)
+                        MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text, lit: lit,
+                                     follow: MirrorUI.shared.eyeHighlight)
                             .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
@@ -1853,8 +1929,6 @@ private struct BackFace: View {
         .gesture(SideSwipe(onSwipe: { save(); flip() }))
         .manageSubscriptionsSheet(isPresented: $manage)
         .accessibilityAction(named: "Show player", flip)
-        .onAppear { draft = model.goal }
-        .onChange(of: model.goal) { if !editing { draft = model.goal } }
         // The song came round to its end: back to the goal.
         .onChange(of: model.loopsCompleted) {
             withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = .goal }
@@ -1872,6 +1946,28 @@ private struct BackFace: View {
                 withAnimation(.easeInOut(duration: 0.4)) { example += 1 }
             }
         }
+    }
+
+    @State private var eyeHelp = false
+
+    /// Beside it on hear the lyrics: a tap turns the next-word highlight (which follows Apple's
+    /// Eye Tracking) on or off, here only; holding shows how to turn Eye Tracking itself on or off.
+    private var eyeButton: some View {
+        let on = MirrorUI.shared.eyeHighlight
+        return Image(systemName: on ? "eye" : "eye.slash")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(Palette.ink)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+            .onTapGesture { MirrorUI.shared.eyeHighlight.toggle() }
+            .onLongPressGesture(minimumDuration: 0.5) { eyeHelp = true }
+            .accessibilityElement()
+            .accessibilityLabel("Next-word highlight")
+            .accessibilityValue(on ? "On" : "Off")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { MirrorUI.shared.eyeHighlight.toggle() }
+            .accessibilityAction(named: "Eye Tracking settings") { eyeHelp = true }
+            .sheet(isPresented: $eyeHelp) { EyeTrackingHelp() }
     }
 
     /// Top left: from the goal to the lyrics, and back.
@@ -1908,7 +2004,7 @@ private struct BackFace: View {
                 .focused($editing)
                 .padding(14)
                 .background(alignment: .topLeading) {
-                    if draft.isEmpty {
+                    if draft.isEmpty && !full {
                         let ex = Self.examples[example % Self.examples.count]
                         Text(ex)
                             .font(.system(size: 20, weight: .semibold))
@@ -1925,12 +2021,23 @@ private struct BackFace: View {
                     if draft.contains("\n") { draft = draft.replacingOccurrences(of: "\n", with: ""); submit(); return }
                     if draft.count > PlayerModel.goalLimit { draft = String(draft.prefix(PlayerModel.goalLimit)) }
                 }
-                .accessibilityLabel("Your goal")
+                .accessibilityLabel("New goal")
+                .disabled(full)
+                .overlay(alignment: .leading) {
+                    if full {
+                        Text("Two goals set. Mark one done to add another.")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Palette.soft)
+                            .padding(14)
+                            .allowsHitTesting(false)
+                    }
+                }
             HStack {
-                Text(model.goal.isEmpty ? "Setting a goal puts this song on loop."
-                     : (model.loop ? "Goal set. This song is on loop until it's done." : "Goal set. Turn loop on to keep the music going."))
+                Text(model.goals.isEmpty ? "Setting a goal puts this song on loop."
+                     : (model.loop ? (model.goals.count == 1 ? "Goal set. This song is on loop until it's done." : "Two goals set. This song is on loop until they're done.")
+                        : "Goal set. Turn loop on to keep the music going."))
                 Spacer()
-                Text("\(draft.count)/\(PlayerModel.goalLimit)").monospacedDigit()
+                if !full { Text("\(draft.count)/\(PlayerModel.goalLimit)").monospacedDigit() }
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Palette.soft)
@@ -1963,20 +2070,29 @@ private struct BackFace: View {
         }
     }
 
+    /// Both goal places are taken: the field rests until one is done.
+    private var full: Bool { model.goals.count >= PlayerModel.maxGoals }
+
+    /// What is typed becomes a goal card, and the field is free again.
     private func save() {
         editing = false
-        model.setGoal(draft)
-        draft = model.goal
+        if model.addGoal(draft) { draft = "" }
     }
 
     /// Enter on the keyboard: the goal is set and the keyboard goes down; the song starts only if
     /// it is not already playing (never from the beginning again). The card stays on the goal;
     /// a tip at the lyrics symbol says where the song's words are.
     private func submit() {
+        let added = !draft.trimmingCharacters(in: .whitespaces).isEmpty
         save()
-        guard !model.goal.isEmpty else { return }
+        guard added, !model.goals.isEmpty else { return }
         if !model.isPlaying && model.duration > 0 { model.togglePlay() }
         withAnimation(.easeOut(duration: 0.3).delay(0.2)) { showTips = true }
+        // The first goal is the moment a 9 PM reminder makes sense: Feel asks (its own card first).
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            await Reminder.schedule(ask: true)
+        }
         Task {
             try? await Task.sleep(for: .seconds(7))
             withAnimation(.easeOut(duration: 0.3)) { showTips = false }
@@ -1995,32 +2111,37 @@ private struct BackFace: View {
     /// The goal being worked on, in its own card with the beat border running round it; the done
     /// button on the right moves it to the past goals.
     @ViewBuilder private var currentGoal: some View {
-        if !model.goal.isEmpty {
-            HStack(alignment: .center, spacing: 10) {
-                Text(model.goal)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.25)) { model.completeGoal(); draft = "" }
-                } label: {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(Palette.ink)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Mark goal as done")
+        if !model.goals.isEmpty {
+            VStack(spacing: 10) {
+                ForEach(model.goals, id: \.self) { g in goalCard(g) }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 6)
-            .padding(.vertical, 6)
-            .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay { BeatRingLine(start: nil, lap: model.ringLap, color: Palette.ink, radius: 16) }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Your goal: \(model.goal)")
         }
+    }
+
+    private func goalCard(_ g: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(g)
+                .font(.system(size: 15))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.easeInOut(duration: 0.25)) { model.completeGoal(g) }
+            } label: {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Mark goal as done: \(g)")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay { BeatRingLine(start: nil, lap: model.ringLap, color: Palette.ink, radius: 16) }
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     /// Goals set before the current one, newest first; each can be removed.
@@ -2063,6 +2184,42 @@ private struct BackFace: View {
                 }
             }
         }
+    }
+}
+
+/// How to turn Apple's Eye Tracking on and off (Feel cannot open that page or switch it itself).
+private struct EyeTrackingHelp: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Read with your eyes")
+                        .font(.system(size: 22, weight: .bold))
+                    Text("With Eye Tracking on, the word after the one you look at stands out on hear the lyrics, and the words after it step back. The eye above turns that on or off, in Feel, on this page only.")
+                    Text("Turn Eye Tracking on in Settings › Accessibility › Eye Tracking.")
+                        .fontWeight(.semibold)
+                    Text("To turn it on and off from anywhere, add Eye Tracking to Settings › Accessibility › Accessibility Shortcut, then triple-click the side button.")
+                    Button {
+                        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                    } label: {
+                        Text("Open Settings").frame(maxWidth: .infinity).frame(height: 50)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Palette.ink)
+                    .padding(.top, 8)
+                    Text("Settings opens at Feel's page. Go back once, then choose Accessibility.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 16))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(24)
+            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.large])
+        .buttonStyle(.automatic)
     }
 }
 
@@ -2122,6 +2279,10 @@ final class MirrorUI {
     var flipRequests = 0
     /// Which page the back of the card shows: the goal, or the song's lyrics (its note).
     enum BackPage { case goal, lyrics }
+    /// The next-word highlight on hear the lyrics (follows Apple's Eye Tracking pointer).
+    var eyeHighlight: Bool = UserDefaults.standard.object(forKey: "feel.eyeHighlight") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(eyeHighlight, forKey: "feel.eyeHighlight") }
+    }
     var backPage: BackPage = .goal
     /// Goes up when a link (feel://goal) asks Feel to show the goal and start typing.
     var goalFocusRequests = 0
@@ -2144,7 +2305,7 @@ private struct MirrorSender: ViewModifier {
 
     /// What Feel TV's back side shows: the goal as its heading, then the note.
     static func tvNote(_ model: PlayerModel) -> String {
-        model.goal.isEmpty ? model.backText : "# \(model.goal)\n\n\(model.backText)"
+        model.goals.isEmpty ? model.backText : model.goals.map { "# \($0)" }.joined(separator: "\n") + "\n\n\(model.backText)"
     }
 
     static func sendAll(_ model: PlayerModel) {

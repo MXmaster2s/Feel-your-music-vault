@@ -47,6 +47,9 @@ struct FeelApp: App {
                         .transition(.opacity)
                         .zIndex(0.5)
                 }
+                // Feel's own question before Apple's notification alert.
+                NotifyAskCard()
+                    .zIndex(0.8)
                 if showIntro {
                     IntroView()
                         .transition(.opacity)

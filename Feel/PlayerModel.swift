@@ -33,17 +33,32 @@ final class PlayerModel {
     var isPlaying = false { didSet { if isPlaying != oldValue { updateLive() } } }
     /// A Play/Pause press still reaching the speaker (AirPlay to an Apple TV takes seconds):
     /// the button's border fills over `length` seconds and disappears once the sound has changed.
-    struct Press: Equatable { var start: Date; var length: TimeInterval }
+    struct Press: Equatable {
+        var start: Date
+        var length: TimeInterval
+        /// Pausing: the ring runs backwards, the song being taken back from the speaker.
+        var reverse = false
+    }
     var press: Press? { didSet { if press != oldValue { updateLive() } } }
     @ObservationIgnored private var pressID = 0
     var current: TimeInterval = 0
     var duration: TimeInterval = 0
-    /// The goal set on the back of the card (100 characters at most), kept between launches.
-    /// Setting one puts the current song on loop: the music plays until the goal is done.
-    var goal: String = UserDefaults.standard.string(forKey: "feel.goal") ?? "" {
-        didSet { UserDefaults.standard.set(goal, forKey: "feel.goal") }
+    /// The goals set on the back of the card: up to two, 100 characters each, kept between
+    /// launches, shown as cards one below the other. Setting one puts the current song on loop:
+    /// the music plays until the goals are done.
+    var goals: [String] = PlayerModel.loadGoals() {
+        didSet { UserDefaults.standard.set(goals, forKey: "feel.goals") }
     }
     static let goalLimit = 100
+    static let maxGoals = 2
+    /// The first goal (older code paths and the Live Activity read one goal).
+    var goal: String { goals.first ?? "" }
+    private static func loadGoals() -> [String] {
+        if let g = UserDefaults.standard.stringArray(forKey: "feel.goals") { return g }
+        // From 2.0 builds before two goals: the single goal moves over.
+        let one = UserDefaults.standard.string(forKey: "feel.goal") ?? ""
+        return one.isEmpty ? [] : [one]
+    }
     /// Goes up each time the song reaches its end (and starts again on loop).
     var loopsCompleted = 0
     /// A goal set before the current one: the list under step 3, newest first.
@@ -59,22 +74,22 @@ final class PlayerModel {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(pastGoals), forKey: "feel.pastGoals") }
     }
     func removePastGoal(_ g: PastGoal) { pastGoals.removeAll { $0.id == g.id } }
-    /// The current goal is done: it joins the past goals, marked done, and the field is free.
-    func completeGoal() {
-        guard !goal.isEmpty else { return }
-        pastGoals.insert(PastGoal(text: goal, date: Date(), done: true), at: 0)
-        goal = ""
+    /// A goal is done: it joins the past goals, marked done, and its place is free.
+    func completeGoal(_ text: String) {
+        guard let i = goals.firstIndex(of: text) else { return }
+        goals.remove(at: i)
+        pastGoals.insert(PastGoal(text: text, date: Date(), done: true), at: 0)
+        if pastGoals.count > 50 { pastGoals.removeLast(pastGoals.count - 50) }
     }
 
-    func setGoal(_ text: String) {
-        let old = goal
-        goal = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.goalLimit))
-        if !goal.isEmpty { loop = true }
-        // A new goal sends the old one to the past.
-        if !old.isEmpty && old != goal {
-            pastGoals.insert(PastGoal(text: old, date: Date()), at: 0)
-            if pastGoals.count > 50 { pastGoals.removeLast(pastGoals.count - 50) }
-        }
+    /// Adds a goal (while fewer than two are set) and puts the song on loop.
+    @discardableResult
+    func addGoal(_ text: String) -> Bool {
+        let t = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.goalLimit))
+        guard !t.isEmpty, goals.count < Self.maxGoals, !goals.contains(t) else { return false }
+        goals.append(t)
+        loop = true
+        return true
     }
 
     var loop = false {
@@ -138,6 +153,9 @@ final class PlayerModel {
             }
         }
     }
+    /// Feel TV and Bluetooth just started playing together: the last card shows the delay until
+    /// it is set with the tick.
+    var showTVDelay = false
     /// Where Feel TV should be when the iPhone is at `t`: behind by the delay while both play.
     func tvPosition(_ t: Double) -> Double { playsAlong ? max(0, t - Double(tvDelayMs) / 1000) : t }
     /// The iPhone is heard unless Feel TV alone has the sound.
@@ -210,7 +228,7 @@ final class PlayerModel {
 
     init() {
         // A goal still set from last time keeps its song on loop.
-        loop = !goal.isEmpty
+        loop = !goals.isEmpty
         // Long-form audio: the route AirPlay 2 devices (Apple TV, HomePod) are offered on.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         // A queue player, so a song on loop starts again with no gap: a copy of it waits in the
@@ -251,6 +269,18 @@ final class PlayerModel {
     private func routeChanged(reason: AVAudioSession.RouteChangeReason?, wasAirPlay: Bool) {
         updateRoute()
         let nowAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        let link = FeelTVLink.shared
+        // From AirPlay (the Apple TV) to a Bluetooth device while Feel TV is open: the TV keeps the
+        // song going with its own copy, the iPhone plays on Bluetooth from the same place, and the
+        // last card opens on Feel TV's delay until it is set.
+        if wasAirPlay, onBluetooth, link.connected != nil {
+            if isPlaying, let p = player, p.rate == 0 { p.play() }
+            link.startAlong()
+            showTVDelay = true
+            return
+        }
+        // Back on AirPlay: the TV plays the iPhone's AirPlay sound, so its own copy stops.
+        if nowAirPlay && link.soundOnTV { link.stopSound() }
         guard nowAirPlay, !wasAirPlay else { return }
         // The light goes at once, also while iOS's own device list is still open (iOS draws that
         // list outside Feel and keeps it open after a pick; Feel cannot close it).
@@ -739,8 +769,16 @@ final class PlayerModel {
             FeelTVLink.shared.send(TVMessage(kind: .pause, position: tvPosition(Self.seconds(p.currentTime()))))
             if tapRemaining == nil { stopTimer() }
             lit = [0, 0, 0]
-            // Sound already sent to an AirPlay device keeps playing for its buffer's length.
-            settle(start: Date(), wait: Self.outputWait())
+            // The ring runs backwards while the song is taken back from the speaker (sound
+            // already sent to an AirPlay device keeps playing for its buffer's length).
+            let w = max(Self.outputWait(), 1.0)
+            pressID += 1
+            press = Press(start: Date(), length: w, reverse: true)
+            let id = pressID
+            Task {
+                try? await Task.sleep(for: .seconds(w / 2))
+                if pressID == id { press = nil }
+            }
         } else {
             isPlaying = true
             hasPlayed = true

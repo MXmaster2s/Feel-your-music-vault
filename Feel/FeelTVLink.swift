@@ -134,6 +134,23 @@ final class FeelTVLink {
         }
     }
 
+    /// The iPhone's sound left AirPlay for a Bluetooth device: Feel TV goes on playing the song
+    /// itself, from the same place, while the iPhone plays on Bluetooth.
+    func startAlong() {
+        guard connected != nil, !soundOnTV else { return }
+        soundOnTV = true
+        onSoundToTV?()
+    }
+
+    /// The sound went back to AirPlay (or Feel TV's own copy is no longer wanted): Feel TV stops
+    /// its copy, so the song is never heard twice from the same TV.
+    func stopSound() {
+        guard soundOnTV else { return }
+        soundOnTV = false
+        send(TVMessage(kind: .stop))
+        onSoundBack?()
+    }
+
     @ObservationIgnored private var pendingSound = false
 
     private func connect(_ tv: TV) {
@@ -234,7 +251,7 @@ final class FeelTVLink {
                                            "desktopcomputer", "laptopcomputer", "headphones", "iphone"]
             guard onAirPlay, appleTVNearby, tvs.isEmpty, connected == nil, !notAppleTV.contains(outputIcon()) else { return }
             let center = UNUserNotificationCenter.current()
-            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            guard await NotifyAsk.shared.allowed() else { return }
             let content = UNMutableNotificationContent()
             content.title = "Feel on your Apple TV"
             content.body = "Open Feel on your Apple TV to see the record and lights there. Not installed yet? Get Feel from the App Store on your Apple TV."

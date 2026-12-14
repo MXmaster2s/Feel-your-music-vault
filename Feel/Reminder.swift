@@ -13,12 +13,16 @@ enum Reminder {
         UserDefaults.standard.register(defaults: [key: defaultMinutes])
     }
 
-    static func schedule() async {
+    /// Schedules the daily reminder when notifications are allowed. With `ask`, Feel's own card
+    /// asks first (after the first goal is set); otherwise nothing is asked.
+    @MainActor
+    static func schedule(ask: Bool = false) async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         let minutes = UserDefaults.standard.integer(forKey: key)
         guard minutes >= 0 else { return }
-        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        let ok = ask ? await NotifyAsk.shared.ask(NotifyAsk.reminderReason) : await NotifyAsk.shared.allowed()
+        guard ok else { return }
         let content = UNMutableNotificationContent()
         content.body = "Remember how you feel, play that music from your iPhone folder now."
         content.sound = .default
