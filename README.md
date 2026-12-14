@@ -13,7 +13,7 @@ If you use Obsidian, you already know how Feel thinks. Obsidian takes a folder o
 | Reading view renders the Markdown. | Turn the card over: the note renders, and its words light up one by one as the song plays. |
 | Plugins and the community grow it. | The code is open to read and change (noncommercial). Feel grows the same way: through people who build on it. |
 
-Website: [feelmusic.app](https://feelmusic.app)
+Website: [feelmusic.app/absidian-for-mp3](https://feelmusic.app/absidian-for-mp3/)
 
 ## Build Feel for the world
 
@@ -53,7 +53,7 @@ git clone <this repository's URL>
 ```
 
 ```bash
-cd feel-ios && xcodegen generate && open Feel.xcodeproj
+cd Feel-your-music-vault && xcodegen generate && open Feel.xcodeproj
 ```
 
 Then in Xcode:
