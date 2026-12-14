@@ -44,6 +44,8 @@ final class PlayerModel {
         didSet { UserDefaults.standard.set(goal, forKey: "feel.goal") }
     }
     static let goalLimit = 100
+    /// Goes up each time the song reaches its end (and starts again on loop).
+    var loopsCompleted = 0
     func setGoal(_ text: String) {
         goal = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.goalLimit))
         if !goal.isEmpty { loop = true }
@@ -564,6 +566,7 @@ final class PlayerModel {
     /// The song ended: start again when looping, otherwise stop at its beginning (as before).
     private func reachedEnd() {
         guard let p = player else { return }
+        loopsCompleted += 1
         p.seek(to: .zero)
         if loop {
             p.play()

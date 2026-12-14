@@ -225,6 +225,14 @@ struct ContentView: View {
                 case "bluetooth":
                     flipped = false
                     routeRequest += 1
+                case "goal":
+                    // feel://goal (the "Pomodoro for any goal" product page): the song plays on
+                    // loop and the card turns to "set your goal", ready to type.
+                    model.loop = true
+                    if model.duration > 0 && !model.isPlaying { model.togglePlay() }
+                    MirrorUI.shared.backPage = .goal
+                    flipped = true
+                    MirrorUI.shared.goalFocusRequests += 1
                 default: break
                 }
             }
@@ -1453,8 +1461,9 @@ private struct SideSwipe: UIGestureRecognizerRepresentable {
     }
 }
 
-/// The back of the card: "set your goal". One goal in 100 characters, how to use Feel as a
-/// Pomodoro for it, then the song's own note (if it has one).
+/// The back of the card: "set your goal" (one goal in 100 characters, and how to use Feel as a
+/// Pomodoro for it), or, from the symbol at the top left, "hear the lyrics" (the song's note).
+/// The lyrics page turns back to the goal when the song comes round to its end.
 private struct BackFace: View {
     @Bindable var model: PlayerModel
     var text: String
@@ -1463,26 +1472,32 @@ private struct BackFace: View {
     var flip: () -> Void
     @State private var manage = false
     @State private var draft = ""
+    @State private var example = 0
     @FocusState private var editing: Bool
+    private var page: MirrorUI.BackPage { MirrorUI.shared.backPage }
     var body: some View {
         Card {
             VStack(spacing: 14) {
-                (Text("set your ") + Text("goal").italic())
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Palette.ink)
-                    .frame(maxWidth: .infinity)
-                    .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
-                    .arrive()
+                Group {
+                    if page == .goal { (Text("set your ") + Text("goal").italic()) }
+                    else { (Text("hear the ") + Text("lyrics").italic()) }
+                }
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(Palette.ink)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) { pageButton.offset(x: -8) }
+                .overlay(alignment: .trailing) { AppSettingsButton().offset(x: 8) }
+                .arrive()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        goalField
-                        steps
-                        if !text.isEmpty {
-                            Divider()
-                            MarkdownText(source: text, lit: lit)
-                                .foregroundStyle(Palette.ink)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                    if page == .goal {
+                        VStack(alignment: .leading, spacing: 18) {
+                            goalField
+                            steps
                         }
+                    } else {
+                        MarkdownText(source: text.isEmpty ? "The note appears here once a folder is open." : text, lit: lit)
+                            .foregroundStyle(text.isEmpty ? Palette.soft : Palette.ink)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -1511,18 +1526,69 @@ private struct BackFace: View {
         .accessibilityAction(named: "Show player", flip)
         .onAppear { draft = model.goal }
         .onChange(of: model.goal) { if !editing { draft = model.goal } }
+        // The song came round to its end: back to the goal.
+        .onChange(of: model.loopsCompleted) {
+            withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = .goal }
+        }
+        .onChange(of: MirrorUI.shared.goalFocusRequests) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                editing = true
+            }
+        }
+        // A new example goal every 2 seconds, while the field is empty.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                withAnimation(.easeInOut(duration: 0.4)) { example += 1 }
+            }
+        }
     }
+
+    /// Top left: from the goal to the lyrics, and back.
+    private var pageButton: some View {
+        Button {
+            save()
+            withAnimation(.easeInOut(duration: 0.3)) { MirrorUI.shared.backPage = page == .goal ? .lyrics : .goal }
+        } label: {
+            Image(systemName: page == .goal ? "quote.bubble" : "target")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(page == .goal ? "Hear the lyrics" : "Set your goal")
+    }
+
+    static let examples = [
+        "Finish the first chapter of my book", "Run 5 km without stopping", "Clear my inbox to zero",
+        "Learn the first song on guitar", "Write the cover letter for my dream job",
+        "Study chapter 4 for Friday's exam", "Fix the bug I've been avoiding",
+        "Plan next week in one sitting", "Paint the first layer of the canvas", "Read 50 pages tonight",
+    ]
 
     /// The goal, 100 characters at most. Done saves it and puts the song on loop.
     private var goalField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Finish the first chapter of my book", text: $draft, axis: .vertical)
+            TextField("", text: $draft, axis: .vertical)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1...4)
                 .submitLabel(.done)
                 .focused($editing)
                 .padding(14)
+                .background(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        let ex = Self.examples[example % Self.examples.count]
+                        Text(ex)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(Palette.soft.opacity(0.7))
+                            .padding(14)
+                            .id(ex)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .accessibilityHidden(true)
+                    }
+                }
                 .background(Palette.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .onChange(of: draft) {
                     // A return ends the goal (the field grows over lines, but a goal is one line).
@@ -1597,6 +1663,11 @@ final class MirrorUI {
     var noteScroll: Double = 0
     /// Goes up when the Apple TV remote asks to turn the card over.
     var flipRequests = 0
+    /// Which page the back of the card shows: the goal, or the song's lyrics (its note).
+    enum BackPage { case goal, lyrics }
+    var backPage: BackPage = .goal
+    /// Goes up when a link (feel://goal) asks Feel to show the goal and start typing.
+    var goalFocusRequests = 0
 }
 
 /// Sends the screen to Feel TV whenever it changes: the song, play state, lights, side of the
