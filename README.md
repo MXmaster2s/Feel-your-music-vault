@@ -1,8 +1,34 @@
 # Feel
 
-Feel is an iPhone music player for your own music folder. Pick a folder of MP3 files and Feel plays them, with a note for each song beside it (a `.md` file with the same name as the song). While a song plays, the record turns, three rows of lights blink on the beat, and the note's words light up one by one.
+**An Obsidian for your personal .MP3 music vault.**
+
+If you use Obsidian, you already know how Feel thinks. Obsidian takes a folder of Markdown files on your own device and turns it into a place to think. Feel takes a folder of MP3 files on your own device, with a Markdown note beside each song, and turns it into a place to listen.
+
+| In Obsidian | In Feel |
+|---|---|
+| A vault is a plain folder you pick. | A music vault is a plain folder of `.mp3` files you pick in Files. Feel remembers it. |
+| Notes are `.md` files you own. | Each song's note is an `.md` file with the same name: `song.md` sits beside `song.mp3`. |
+| Local first: no upload, no account, no lock-in. | The same. Songs and notes never leave your device, and they stay plain files any other app can open. |
+| Sync is your choice (iCloud Drive and others). | Put the vault in iCloud Drive and Feel reads it there, downloading each file when it is opened. |
+| Reading view renders the Markdown. | Turn the card over: the note renders, and its words light up one by one as the song plays. |
+| Plugins and the community grow it. | The code is open to read and change (noncommercial). Feel grows the same way: through people who build on it. |
 
 Website: [feelmusic.app](https://feelmusic.app)
+
+## Build Feel for the world
+
+Most people's music now lives in someone else's catalogue. The songs people care about most (a family recording, a demo, a live take, a record they ripped years ago) live as files nobody else can stream. Feel is for those files, the way Obsidian is for your own notes: your vault, your formats, an app that serves them and gets out of the way.
+
+You can help everyone connect to their own music. A few directions that fit the vault idea (none of them exists yet):
+
+- **Links between songs.** `[[another-song]]` in a note, opening that song, as wikilinks open notes.
+- **Playlists as notes.** A `.md` file that lists songs, played in order.
+- **More of the vault.** More audio formats, album art from a picture beside the song, front matter for tempo or key.
+- **More places.** iPad and Mac, using the same folder.
+
+Read [Build it](#build-it) and the [code map](#code-map) below, then [open an issue](../../issues/new) with what you want to build.
+
+Obsidian is a trademark of its owners; Feel is an independent project, not affiliated with Obsidian.
 
 ## What it does
 
