@@ -706,16 +706,20 @@ private struct RoutePanel: View {
     var body: some View {
         VStack(spacing: 8) {
             Button { trigger.show() } label: {
-                HStack(spacing: 6) {
+                // In the open card the caption below says what it is, so the arrows give their
+                // room to the device's name (it was cut to "Spea…").
+                HStack(spacing: expanded ? 4 : 6) {
                     Image(systemName: icon).font(.system(size: 13))
                     Text(name)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+                    if !expanded {
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
                 }
                 .foregroundStyle(.black)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, expanded ? 8 : 12)
                 .frame(height: 32)
                 .frame(maxWidth: .infinity)
                 .background(Palette.panInk, in: screenRounded(screen, inset: Inset.button))

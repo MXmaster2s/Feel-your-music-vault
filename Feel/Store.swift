@@ -2,15 +2,22 @@ import Observation
 import StoreKit
 import UserNotifications
 
-/// Feel's one subscription: $4.99 a month (US; Apple sets the other regions) after a 7-day free trial (set in App Store Connect).
-/// Apple takes the commitment, runs the trial and charges when it ends; the app only asks
-/// StoreKit whether the subscription is active.
+/// Two ways to unlock Feel (prices set in App Store Connect; Apple sets the other regions):
+/// the monthly subscription, $4.99 a month after a 7-day free trial, and Lifetime, $29.99 once.
+/// Apple takes the commitment, runs the trial and charges; the app only asks StoreKit whether
+/// either is owned.
 @MainActor
 @Observable
 final class Store {
     static let productID = "fyi.roh.feel.monthly"
+    static let lifetimeID = "fyi.roh.feel.lifetime"
 
+    /// The monthly subscription.
     var product: Product?
+    /// Lifetime: one payment, never renews.
+    var lifetime: Product?
+    /// Feel was bought for life (so there is no subscription to manage).
+    var ownsLifetime = false
     var isSubscribed = false
     /// True once the current entitlements have been read at least once.
     var checked = false
@@ -44,7 +51,9 @@ final class Store {
     func load() async {
         message = nil
         do {
-            product = try await Product.products(for: [Self.productID]).first
+            let all = try await Product.products(for: [Self.productID, Self.lifetimeID])
+            product = all.first { $0.id == Self.productID }
+            lifetime = all.first { $0.id == Self.lifetimeID }
             if let sub = product?.subscription { eligibleForTrial = await sub.isEligibleForIntroOffer }
         } catch {}
         if product == nil { message = "Feel couldn't reach the App Store. Check your connection and try again." }
@@ -53,15 +62,19 @@ final class Store {
 
     func refresh() async {
         var active = false
+        var forLife = false
         var trialEnd: Date?
         for await result in Transaction.currentEntitlements {
-            if case .verified(let t) = result, t.productID == Self.productID, t.revocationDate == nil,
-               (t.expirationDate ?? .distantFuture) > Date() {
+            guard case .verified(let t) = result, t.revocationDate == nil else { continue }
+            if t.productID == Self.lifetimeID {
+                forLife = true
+            } else if t.productID == Self.productID, (t.expirationDate ?? .distantFuture) > Date() {
                 active = true
                 if t.offerType == .introductory { trialEnd = t.expirationDate }
             }
         }
-        isSubscribed = active
+        ownsLifetime = forLife
+        isSubscribed = active || forLife
         checked = true
         await scheduleTrialReminder(endingAt: trialEnd)
     }
@@ -127,7 +140,7 @@ final class Store {
         defer { busy = false }
         try? await AppStore.sync()
         await refresh()
-        if !isSubscribed { message = "No active Feel subscription was found for this Apple Account." }
+        if !isSubscribed { message = "No Feel purchase or active subscription was found for this Apple Account." }
     }
 
     /// "7-day" for a one-week trial, "1-month" for a month, and so on.

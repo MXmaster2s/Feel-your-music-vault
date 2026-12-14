@@ -1,7 +1,19 @@
 {
   "identifier" : "9A1F7C2E",
   "nonRenewingSubscriptions" : [],
-  "products" : [],
+  "products" : [
+    {
+      "displayPrice" : "29.99",
+      "familyShareable" : false,
+      "internalID" : "6846977796",
+      "localizations" : [
+        { "description" : "Pay once. Feel is yours for good.", "displayName" : "Feel for Life", "locale" : "en_US" }
+      ],
+      "productID" : "fyi.roh.feel.lifetime",
+      "referenceName" : "Feel Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
   "settings" : {
     "_failTransactionsEnabled" : false,
     "_locale" : "en_US",
