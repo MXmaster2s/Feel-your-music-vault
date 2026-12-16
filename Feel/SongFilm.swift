@@ -378,6 +378,10 @@ private struct FilmPlayer: UIViewRepresentable {
             let p = AVPlayer(url: url)
             p.isMuted = true
             p.actionAtItemEnd = .pause
+            // The film stays on this screen: left to itself, a video takes over an AirPlay
+            // device (an Apple TV, a Mac) and the song playing there stops. Feel TV shows the
+            // film from its own copy instead (see FeelTVLink.sendFilm).
+            p.allowsExternalPlayback = false
             p.preventsDisplaySleepDuringVideoPlayback = true
             view?.layer0.player = p
             player = p

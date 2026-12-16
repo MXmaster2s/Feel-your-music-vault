@@ -18,7 +18,8 @@ enum Guide {
 
     • Play and Pause are in the second card. Drag the line to move through the song.
     • Tap loop to play the song again and again. The loop symbol turns until loop is on.
-    • The record turns while the song plays. The three rows of lights in the Volume card follow the bass, the middle and the highs of the song. Tap them to fill the screen; tap anywhere else there to make them brighter.
+    • The play card shows the whole song as a grid of light: asleep ahead of the red line, awake behind it. Touch the grid to close it; it is back the next time you open Feel.
+    • The record turns while the song plays. The three rows of lights in the Volume card follow the bass, the middle and the highs of the song. Tap them to fill the screen: every row of lights there keeps its own time with the song. Tap anywhere to make them brighter; tap the red-edged rows to come back.
     • Your iPhone taps on the beat while Feel is open. Turn this off, or turn on Calm lights, in the Settings app under Feel.
     • Skip moves the song back or ahead. The number between its arrows sets how far: tap it to choose 1 to 10 seconds.
 
@@ -32,6 +33,7 @@ enum Guide {
     • The Playing on button in the last card shows where the song is playing. Tap it to choose a speaker, HomePod or Apple TV.
     • Hold your iPhone near a HomePod to hand the song over.
     • The Volume line sets the loudness of whatever Feel is playing on.
+    • With an Apple TV on your Wi-Fi, a Feel TV button appears in the last card. Open the Feel TV app on the Apple TV and it shows this screen, and the song's film when you pull it down.
 
     ## Outside the app
 
@@ -39,6 +41,6 @@ enum Guide {
     • The goals widget shows your goals, with Play and Pause and the volume.
     • A daily reminder comes at 9 PM. Change or turn it off with the notifications button at the top right of either side of the card.
 
-    Swipe the card sideways to turn between the player and this side.
+    Swipe the card sideways, or tap the arrow at the top right, to turn between the player and this side.
     """
 }

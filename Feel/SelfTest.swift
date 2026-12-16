@@ -155,9 +155,32 @@ enum SelfTest {
         var ons: [[Double]] = Array(repeating: [], count: 18)
         var pictures = Set<[Int]>()
         var changes = 0
+        // The hole screen: 240 pills (12 columns of 20 rows), each with its own lights.
+        let pills = (0..<240).map { ($0 % 12 - 6, $0 / 12 - 6) }
+        var holeLast = pills.map { m.holeMask(column: $0.0, row: $0.1, favour: 1) }
+        var holeOns: [[Double]] = Array(repeating: [], count: pills.count * 6)
+        var holePulse = m.pulse
+        var offBeat = 0, holeChanges = 0, pulses = 0
+        var together: [Int] = []
         let start = CACurrentMediaTime()
         while CACurrentMediaTime() - start < 20 {
             try? await Task.sleep(for: .milliseconds(6))
+            let tt = CACurrentMediaTime()
+            let holeNow = pills.map { m.holeMask(column: $0.0, row: $0.1, favour: 1) }
+            if holeNow != holeLast {
+                // A change while the half-beat count stood still would be a change off the beat.
+                if m.pulse == holePulse { offBeat += 1 } else { pulses += 1 }
+                var changed = 0
+                for (k, (a, z)) in zip(holeLast, holeNow).enumerated() where a != z {
+                    changed += 1
+                    let cameOn = z & ~a
+                    for bit in 0..<6 where cameOn & (1 << bit) != 0 { holeOns[k * 6 + bit].append(tt) }
+                }
+                together.append(changed)
+                holeChanges += 1
+                holeLast = holeNow
+            }
+            holePulse = m.pulse
             let now = m.masks
             guard now != last, now.count == 3, last.count == 3 else { last = now; continue }
             let t = CACurrentMediaTime()
@@ -175,6 +198,14 @@ enum SelfTest {
         }
         let perRow = (0..<3).map { r in (0..<6).reduce(0) { $0 + ons[r * 6 + $1].count } }
         log("lights: song=\(m.trackName) calm=\(m.calm) changes=\(changes) different pictures=\(pictures.count) lights on per row=\(perRow) most flashes of one light in a second=\(worst)")
+        var holeWorst = 0
+        for t in holeOns {
+            for (i, a) in t.enumerated() { holeWorst = max(holeWorst, t[i...].prefix { $0 - a < 1 }.count) }
+        }
+        let share = together.isEmpty ? 0 : together.reduce(0, +) * 100 / (together.count * pills.count)
+        let alike = Dictionary(grouping: holeLast, by: { $0 }).values.map(\.count).max() ?? 0
+        let lit = holeLast.reduce(0) { $0 + $1.nonzeroBitCount } * 100 / (pills.count * 6)
+        log("hole screen: 240 pills; changes=\(holeChanges) on a hit=\(pulses) between hits=\(offBeat); hits heard (bass, middle, top, beat)=\(m.hitLog.map { $0.last?.index ?? 0 }); pills changing at one hit=\(share)% on average; most pills alike at the end=\(alike); lights on at the end=\(lit)%; most flashes of one light in a second=\(holeWorst)")
         if m.isPlaying { m.togglePlay() }
         log("done")
     }

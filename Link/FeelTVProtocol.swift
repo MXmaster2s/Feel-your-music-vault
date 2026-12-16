@@ -47,6 +47,10 @@ struct TVMessage: Codable {
         /// at the moment `at` on the TV's clock. The TV checks itself against it and steps back
         /// in line when it has drifted. TV → iPhone: how far off it was (`position`, seconds).
         case sync
+        /// iPhone → TV: the song's film follows, `size` bytes in film frames, called `name`.
+        /// The TV keeps it and shows it, silent and on the song's time, whenever the iPhone
+        /// has the film open (`mirror.film`).
+        case film
     }
     var kind: Kind
     var name: String? = nil
@@ -91,12 +95,17 @@ struct MirrorState: Codable, Equatable {
     /// Which lights are on in each row (bit i is light i); nil from older builds, which fill
     /// each row from the left.
     var masks: [Int]? = nil
+    /// The song's film is open on the iPhone (pulled down): Feel TV shows it too. Nil from
+    /// older builds.
+    var film: Bool? = nil
 }
 
 /// One TCP connection carries frames: a 4-byte big-endian length, one type byte, then the payload.
 enum TVFrame {
     static let control: UInt8 = 1
     static let chunk: UInt8 = 2
+    /// A piece of the song's film (after a `film` message naming it).
+    static let film: UInt8 = 3
 
     static func send(_ message: TVMessage, on c: NWConnection) {
         guard let json = try? JSONEncoder().encode(message) else { return }
@@ -122,6 +131,25 @@ enum TVFrame {
             send(type: chunk, payload: data.subdata(in: offset..<end), on: c)
             offset = end
         }
+    }
+
+    /// Sends a large file a piece at a time, each piece only once the one before has gone out:
+    /// the whole file is never in memory, and other messages (the screen, the clock) are never
+    /// kept waiting behind it. `keepGoing` is asked before each piece; `done` says whether all
+    /// of it went. Call it on the connection's queue: every later piece is read there.
+    static func stream(_ handle: FileHandle, type: UInt8, on c: NWConnection, piece: Int = 256 * 1024,
+                       keepGoing: @escaping () -> Bool, done: @escaping (Bool) -> Void) {
+        guard keepGoing() else { done(false); return }
+        let data = (try? handle.read(upToCount: piece)) ?? Data()
+        guard !data.isEmpty else { done(true); return }
+        let length = UInt32(data.count + 1)
+        var frame = Data([UInt8(length >> 24 & 0xff), UInt8(length >> 16 & 0xff),
+                          UInt8(length >> 8 & 0xff), UInt8(length & 0xff), type])
+        frame.append(data)
+        c.send(content: frame, completion: .contentProcessed { error in
+            if error != nil { done(false); return }
+            stream(handle, type: type, on: c, piece: piece, keepGoing: keepGoing, done: done)
+        })
     }
 
     /// Reads frames one after another until the connection closes.

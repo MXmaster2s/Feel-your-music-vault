@@ -294,6 +294,8 @@ final class PlayerModel {
         player?.volume = onBluetooth ? 1 : 0
     }
     var outputIcon = "iphone" { didSet { if outputIcon != oldValue { updateLive() } } }
+    /// When the sound moved to AirPlay (nil on any other output).
+    @ObservationIgnored private var airPlaySince: Date?
     /// Goes up each time the person picks a folder or file (not the bundled copy).
     var loadCount = 0
 
@@ -357,6 +359,84 @@ final class PlayerModel {
     }
     /// The first moments of a beat (the beat border is a little wider then).
     var onBeat: Bool { isPlaying && CACurrentMediaTime() - beatStart < 0.12 }
+
+    // MARK: The beat, kept for the light shows
+
+    /// One beat heard: when (this iPhone's clock), where in the song, how long the beat was
+    /// then, and how strongly the bass, the middle and the top stood out on it.
+    struct Beat {
+        var index: Int
+        var at: TimeInterval
+        var position: TimeInterval
+        var length: TimeInterval
+        var bands: [Float]
+    }
+    /// The last beats, oldest first: the hole screen and the frequency grid draw from them.
+    @ObservationIgnored private(set) var beatLog: [Beat] = []
+    @ObservationIgnored private var beatIndex = 0
+
+    /// Something heard in the song: a beat, or a hit of one of its parts.
+    struct Hit {
+        var index: Int
+        var position: TimeInterval
+    }
+    /// The song's four clocks, the last hits of each, oldest first: the bass (0), the middle
+    /// (1) and the top (2) each strike when that part of the sound jumps out, and the beat (3)
+    /// is the beat. Hits of one clock are at least 0.34 s apart.
+    @ObservationIgnored private(set) var hitLog: [[Hit]] = [[], [], [], []]
+    @ObservationIgnored private var hitAt: [TimeInterval] = [0, 0, 0, 0]
+    @ObservationIgnored private var hitWas: [Float] = [0, 0, 0]
+    /// Where the song was at the latest hit of any clock.
+    @ObservationIgnored private(set) var lastHitPosition: TimeInterval = 0
+    /// The song's parts are measured, as of the latest beat (so the hole screen changes over
+    /// on a beat too).
+    @ObservationIgnored private(set) var holeBands = false
+    /// Goes up on every hit of any clock. Everything on the hole screen changes only when
+    /// this does, so nothing there ever moves between the song's own hits.
+    var pulse = 0
+    private func logHit(_ clock: Int, _ now: TimeInterval) {
+        guard now - hitAt[clock] >= 0.34 || now < hitAt[clock] else { return }
+        hitAt[clock] = now
+        hitLog[clock].append(Hit(index: (hitLog[clock].last?.index ?? 0) + 1, position: current))
+        if hitLog[clock].count > 16 { hitLog[clock].removeFirst(hitLog[clock].count - 16) }
+        lastHitPosition = current
+        pulse += 1
+    }
+    /// A part of the sound jumping out (from under half-way to over it) is a hit of that part.
+    private func hearHits(_ now: TimeInterval) {
+        guard bandsMeasured else { return }
+        for r in 0..<3 {
+            let l = bandLevel(r)
+            if l >= 0.5, hitWas[r] < 0.5 { logHit(r, now) }
+            hitWas[r] = l
+        }
+    }
+    /// Each row's level as the lights show it (0…1): up at once, down over a third of a second.
+    var bandGlow: [Float] { shown }
+    /// How strongly a part of the sound (0 bass, 1 middle, 2 top) stands out at a place in the
+    /// song, 0…1: the strongest moment of the 80 ms that follow, so a hit is never missed.
+    func bandLevel(_ r: Int, at position: TimeInterval) -> Float {
+        guard r < bandLevels.count else { return 0 }
+        let i = Int(position * Self.envelopeRate)
+        var best: Float = 0
+        for k in i...(i + 4) where k >= 0 && k < bandLevels[r].count { best = max(best, bandLevels[r][k]) }
+        return best
+    }
+    /// The song's three parts are measured (until then the lights follow the loudness only).
+    var bandsMeasured: Bool { bandLevels.count >= 3 }
+    /// Playing right now (the lights only move while the song does).
+    var lightsRunning: Bool { running }
+    private func logBeat(_ now: TimeInterval) {
+        // Never two within a third of a second (a beat tapped faster by hand is every second
+        // one here).
+        if let last = beatLog.last, now - last.at < 0.34, now >= last.at { return }
+        holeBands = bandsMeasured
+        logHit(3, now)
+        beatIndex += 1
+        beatLog.append(Beat(index: beatIndex, at: now, position: current, length: beatLen,
+                            bands: [bandLevel(0), bandLevel(1), bandLevel(2)]))
+        if beatLog.count > 16 { beatLog.removeFirst(beatLog.count - 16) }
+    }
 
     private func clearLights() {
         if masks != [0, 0, 0] { masks = [0, 0, 0] }
@@ -715,18 +795,20 @@ final class PlayerModel {
         if bt != bluetoothNow { bluetoothNow = bt }
         let outs = AVAudioSession.sharedInstance().currentRoute.outputs
         let out = outs.first
+        if out?.portType != .airPlay { airPlaySince = nil }
         outputName = out?.portName ?? "iPhone"
         switch out?.portType {
         case .bluetoothA2DP?, .bluetoothHFP?, .bluetoothLE?, .headphones?: outputIcon = "headphones"
         case .airPlay?:
-            // iOS names the output only "AirPlay": the device's own advert gives its name and model.
+            // The button says "AirPlay" beside the symbol of the device itself. iOS names the
+            // output only "AirPlay": the device's own advert tells which kind of device it is.
             let dir = AirPlayDirectory.shared
             dir.start()
+            if airPlaySince == nil { airPlaySince = Date() }
             let airplay = outs.filter { $0.portType == .airPlay }
-            let found = airplay.map { dir.device(portName: $0.portName, uid: $0.uid) }
-            let names = zip(airplay, found).map { $1?.name ?? $0.portName }
-            outputName = names.count > 1 ? names.joined(separator: " + ") : (names.first ?? "AirPlay")
-            let symbols = zip(airplay, found).map { AirPlayDirectory.symbol(model: $1?.model ?? "", name: $1?.name ?? $0.portName) }
+            let found = airplay.map { dir.playing(portName: $0.portName, uid: $0.uid, since: airPlaySince) }
+            outputName = "AirPlay"
+            let symbols = found.map { d in d.map { AirPlayDirectory.symbol(model: $0.model, name: $0.name) } ?? "airplayaudio" }
             let kinds = Set(symbols)
             if symbols.count > 1 && kinds == ["homepod.fill"] { outputIcon = "homepod.2.fill" }
             else if symbols.count > 1 && kinds == ["homepod.mini.fill"] { outputIcon = "homepod.mini.2.fill" }
@@ -1195,6 +1277,8 @@ final class PlayerModel {
                 if isBeat { beat(now) }
             }
         }
+        // The hits of the song's three parts: the hole screen's other clocks.
+        if playing { hearHits(now) }
         if wordsAreTimed {
             // The words follow the singing: every word whose time has come is lit (a jump back
             // in the song unlights them again).
@@ -1234,6 +1318,7 @@ final class PlayerModel {
         }
         lastBeat = now
         beatStart = now
+        logBeat(now)
         // The comet belongs on a beat mark (there are `cometBeats` of them round the edge):
         // steer it to the nearest one.
         let n = Double(cometBeats)

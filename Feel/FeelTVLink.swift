@@ -266,6 +266,7 @@ final class FeelTVLink {
         connection = nil
         connected = nil
         pendingSound = false
+        filmOnTV = nil
         clockAnswers = []
         if soundOnTV {
             soundOnTV = false
@@ -290,6 +291,52 @@ final class FeelTVLink {
     func sendSong(_ url: URL, name: String) {
         guard let c = connection, connected != nil, soundOnTV else { return }
         TVFrame.sendFile(url, name: name, on: c)
+    }
+
+    // MARK: The song's film
+
+    /// The film Feel TV was sent on this connection (its name and size): it goes once.
+    @ObservationIgnored private var filmOnTV: String?
+    @ObservationIgnored private var filmRun = 0
+
+    /// Sends the song's film to Feel TV, a piece at a time, so the TV can show it while the
+    /// song keeps playing (the film has no sound of its own). `folder` is the Music Vault when
+    /// the film lives in it: it is read while the folder's access is open.
+    func sendFilm(_ url: URL, folder: URL?) {
+        guard let c = connection, connected != nil else { return }
+        let name = url.lastPathComponent
+        filmRun += 1
+        let run = filmRun
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let scoped = folder.flatMap { url.path.hasPrefix($0.path) && $0.startAccessingSecurityScopedResource() ? $0 : nil }
+            // An iCloud film may not be on the iPhone yet: a coordinated read brings it down.
+            var err: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &err) { _ in }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? 0
+            guard size > 0, let handle = try? FileHandle(forReadingFrom: url) else {
+                scoped?.stopAccessingSecurityScopedResource()
+                return
+            }
+            let key = "\(name)|\(size)"
+            await MainActor.run {
+                guard let self, self.connection === c, self.filmRun == run, self.filmOnTV != key else {
+                    try? handle.close()
+                    scoped?.stopAccessingSecurityScopedResource()
+                    return
+                }
+                self.filmOnTV = key
+                TVFrame.send(TVMessage(kind: .film, name: name, size: size), on: c)
+                TVFrame.stream(handle, type: TVFrame.film, on: c, keepGoing: { [weak self] in
+                    MainActor.assumeIsolated { self?.connection === c && self?.filmOnTV == key }
+                }, done: { [weak self] sent in
+                    try? handle.close()
+                    scoped?.stopAccessingSecurityScopedResource()
+                    MainActor.assumeIsolated {
+                        if !sent, self?.filmOnTV == key { self?.filmOnTV = nil }
+                    }
+                })
+            }
+        }
     }
 
     // MARK: Notices

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 @main
@@ -38,12 +39,20 @@ struct TVView: View {
                 TVMirror(model: model)
                     .transition(.opacity)
             }
+            // The song's film, while it is open on the iPhone: the whole screen, no sound of
+            // its own, on the song's time. The song keeps playing where it plays.
+            if model.showFilm {
+                TVFilm(model: model)
+                    .transition(.opacity)
+                    .zIndex(0.5)
+            }
             glowLayer
             if showIntro {
                 TVIntro().transition(.opacity).zIndex(1)
             }
         }
         .onChange(of: model.glow) { arrive() }
+        .animation(.easeInOut(duration: 0.6), value: model.showFilm)
         .task {
             // The intro for 2 seconds (as on the iPhone), then the light, once per fresh start.
             try? await Task.sleep(for: .seconds(2))
@@ -267,7 +276,8 @@ struct TVPlayerSide: View {
                         .foregroundStyle(Color(white: 0.5))
                     }
                     if m?.showFreq == true, !model.grid.isEmpty {
-                        TVGrid(grid: model.grid, progress: pos / dur)
+                        TVGrid(grid: model.grid, progress: pos / dur, lit: model.lit,
+                               playing: model.isPlaying || model.mirror?.isPlaying == true)
                             .frame(height: 120)
                     }
                     HStack(alignment: .center, spacing: 40) {
@@ -299,16 +309,39 @@ struct TVPlayerSide: View {
 struct TVGrid: View {
     var grid: [[Int]]
     var progress: Double
+    /// The Volume card's lights, row by row (how many are on): the played part breathes with them.
+    var lit: [Int] = [0, 0, 0]
+    var playing = false
     var body: some View {
+        // As on the iPhone: ahead of the red line the song is asleep (a faint shape of what is
+        // to come); behind it, it is awake at the loudness it had there, breathing with the
+        // sound (bottom rows with the bass, middle rows with the middle, top rows with the
+        // highs), and the columns the line has just passed are still bright from waking.
         Canvas { ctx, size in
             let cols = grid.count, rows = grid.first?.count ?? 7
             guard cols > 0 else { return }
             let w = size.width / CGFloat(cols), h = size.height / CGFloat(rows)
+            let head = min(max(progress, 0), 1) * Double(cols)
             for c in 0..<cols {
                 for r in 0..<rows {
-                    let v = grid[c][rows - 1 - r]
+                    let band = rows - 1 - r
+                    let v = grid[c][band]
+                    let shade = 0.12 + Double(v) * 0.2
+                    var b: Double
+                    if Double(c) > head {
+                        b = 0.09 + (shade - 0.12) * 0.22
+                    } else {
+                        let part = band < 2 ? 0 : (band < 5 ? 1 : 2)
+                        let g = playing ? Double(part < lit.count ? lit[part] : 0) / 6 : 0.6
+                        b = v == 0 ? shade : shade * (0.72 + 0.28 * g)
+                        let d = head - Double(c)
+                        if playing, d < 8 {
+                            let k = 1 - d / 8
+                            b += k * k * (v == 0 ? 0.2 : 0.5)
+                        }
+                    }
                     let rect = CGRect(x: CGFloat(c) * w + 1, y: CGFloat(r) * h + 1, width: w - 2, height: h - 2)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(white: 0.12 + Double(v) * 0.2)))
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(white: min(b, 1))))
                 }
             }
             let x = size.width * min(max(progress, 0), 1)
@@ -441,5 +474,107 @@ struct TVHint: View {
             .padding(.horizontal, 28)
             .padding(.vertical, 14)
             .background(Color(white: 0.12), in: Capsule())
+    }
+}
+
+/// The song's film on the TV: black until all of it has arrived from the iPhone, then the film.
+struct TVFilm: View {
+    var model: TVModel
+    var body: some View {
+        ZStack {
+            Color.black
+            if let url = model.filmURL {
+                TVFilmPlayer(url: url, model: model)
+                    .id(url)
+                    .transition(.opacity)
+            } else {
+                VStack(spacing: 22) {
+                    ProgressView(value: model.filmProgress)
+                        .tint(.white)
+                        .frame(width: 420)
+                    Text("The film is on its way from your iPhone")
+                        .font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.5), value: model.filmURL)
+    }
+}
+
+/// The silent film, kept on the song's time (as on the iPhone): ten times a second it plays or
+/// pauses with the song and jumps when more than about three frames apart. Past a shorter
+/// film's end the screen stays black until the song comes round.
+struct TVFilmPlayer: UIViewRepresentable {
+    var url: URL
+    var model: TVModel
+    func makeCoordinator() -> Sync { Sync(model: model) }
+    func makeUIView(context: Context) -> PlayerView {
+        let v = PlayerView()
+        v.backgroundColor = .black
+        v.layer0.videoGravity = .resizeAspect
+        context.coordinator.start(url: url, view: v)
+        return v
+    }
+    func updateUIView(_ uiView: PlayerView, context: Context) {}
+    static func dismantleUIView(_ uiView: PlayerView, coordinator: Sync) { coordinator.stop() }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var layer0: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    @MainActor
+    final class Sync {
+        let model: TVModel
+        var player: AVPlayer?
+        var timer: Timer?
+        var length: Double = .infinity
+        var seeking = false
+        weak var view: PlayerView?
+        init(model: TVModel) { self.model = model }
+
+        func start(url: URL, view: PlayerView) {
+            self.view = view
+            let p = AVPlayer(url: url)
+            p.isMuted = true
+            p.actionAtItemEnd = .pause
+            view.layer0.player = p
+            player = p
+            Task {
+                if let d = try? await p.currentItem?.asset.load(.duration), d.seconds.isFinite { length = d.seconds }
+            }
+            align(force: true)
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.align(force: false) }
+            }
+        }
+
+        func stop() {
+            timer?.invalidate()
+            player?.pause()
+            player = nil
+        }
+
+        private func align(force: Bool) {
+            guard let p = player else { return }
+            let playing = model.isPlaying || model.mirror?.isPlaying == true
+            let target = model.mirrorPosition(at: Date())
+            let past = target >= length - 0.05
+            view?.layer0.isHidden = past
+            if past { if p.rate != 0 { p.pause() }; return }
+            guard p.currentItem?.status == .readyToPlay || force else { return }
+            let now = p.currentTime().seconds
+            if !seeking, force || !now.isFinite || abs(now - target) > 0.12 {
+                seeking = true
+                let ahead = playing ? 0.08 : 0
+                p.seek(to: CMTime(seconds: target + ahead, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Task { @MainActor in self?.seeking = false }
+                }
+            }
+            if playing && p.rate == 0 { p.play() }
+            if !playing && p.rate != 0 { p.pause() }
+        }
     }
 }

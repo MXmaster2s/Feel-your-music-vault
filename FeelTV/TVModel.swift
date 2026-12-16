@@ -195,6 +195,7 @@ final class TVModel {
                 guard let self, self.connection === c else { return }
                 self.phoneConnected = false
                 self.mirror = nil
+                self.clearFilm()
                 self.stop()
             }
         })
@@ -202,6 +203,14 @@ final class TVModel {
 
     private func handle(type: UInt8, data: Data) {
         lastHeard = Date()
+        if type == TVFrame.film {
+            filmFile?.write(data)
+            filmReceived += data.count
+            let p = filmExpected > 0 ? Double(filmReceived) / Double(filmExpected) : 0
+            if p - filmProgress >= 0.01 || p >= 1 { filmProgress = min(p, 1) }
+            if filmReceived >= filmExpected, filmExpected > 0 { finishFilm() }
+            return
+        }
         if type == TVFrame.chunk {
             file?.write(data)
             received += data.count
@@ -279,9 +288,53 @@ final class TVModel {
             grid = m.grid ?? []
         case .hello:
             phoneIsReal = m.text == "iphone"
+        case .film:
+            beginFilm(name: m.name ?? "", size: m.size ?? 0)
         case .remote:
             break
         }
+    }
+
+    // MARK: The song's film
+
+    /// The iPhone has the song's film open (its screen was pulled down): this TV shows it too.
+    var showFilm: Bool { mirror?.film == true }
+    /// The film, once all of it has arrived from the iPhone. It has no sound: the song goes on
+    /// playing wherever it plays, and the film keeps to the song's time.
+    var filmURL: URL?
+    /// How much of the film has arrived, 0…1.
+    var filmProgress: Double = 0
+    @ObservationIgnored private var filmFile: FileHandle?
+    @ObservationIgnored private var filmTemp: URL?
+    @ObservationIgnored private var filmExpected = 0
+    @ObservationIgnored private var filmReceived = 0
+
+    private func beginFilm(name: String, size: Int) {
+        clearFilm()
+        guard size > 0 else { return }
+        let ext = (name as NSString).pathExtension.isEmpty ? "mp4" : (name as NSString).pathExtension
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("feeltv-film-\(UUID().uuidString).\(ext)")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        filmFile = try? FileHandle(forWritingTo: url)
+        filmTemp = url
+        filmExpected = size
+    }
+
+    private func finishFilm() {
+        try? filmFile?.close()
+        filmFile = nil
+        filmURL = filmTemp
+    }
+
+    private func clearFilm() {
+        try? filmFile?.close()
+        filmFile = nil
+        filmURL = nil
+        if let old = filmTemp { try? FileManager.default.removeItem(at: old) }
+        filmTemp = nil
+        filmExpected = 0
+        filmReceived = 0
+        filmProgress = 0
     }
 
     // MARK: The song
