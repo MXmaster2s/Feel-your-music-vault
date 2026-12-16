@@ -13,14 +13,16 @@ final class Store {
     static let lifetimeID = "fyi.roh.feel.lifetime"
 
     /// Rohit's own songs, made with ElevenLabs: $2 each, bought once and kept for life. The
-    /// files ship inside Feel (Originals/) and play only once bought.
+    /// files ship inside Feel (Originals/) and play only once bought. The first, Spark, is free.
     struct Original: Identifiable, Hashable {
         let id: String
         let title: String
-        /// The song's file name inside Originals/ (without .m4a); its note has the same name (.md).
+        /// The song's file name inside Originals/ (without .mp3); its note (.md) and film (.mp4) share it.
         let file: String
+        /// Given away: its button shows the song's price struck through, then "Free" (owner, 16 Dec).
+        var free = false
         /// The file inside the app, or nil when this build does not carry it.
-        var url: URL? { Bundle.main.url(forResource: file, withExtension: "m4a", subdirectory: "Originals") }
+        var url: URL? { Bundle.main.url(forResource: file, withExtension: "mp3", subdirectory: "Originals") }
         /// The song's film: silent, played in time with the song when the screen is pulled down.
         var video: URL? { Bundle.main.url(forResource: file, withExtension: "mp4", subdirectory: "Originals") }
         /// What "hear the lyrics" shows for this song: Rohit's note about the film it scores.
@@ -33,8 +35,7 @@ final class Store {
     /// Sunlight Through the Trees wait until they have theirs.
     static let originals: [Original] = [
         // Product ID kept from its first name, Ascend Through Knowing (IDs never change).
-        .init(id: "fyi.roh.feel.song.ascend_through_knowing", title: "Spark your curiosity, think like a child.",
-              file: "Spark your curiosity, think like a child"),
+        .init(id: "fyi.roh.feel.song.ascend_through_knowing", title: "Spark", file: "Spark", free: true),
     ]
     /// The songs this build carries.
     static var originalsInApp: [Original] { originals.filter { $0.url != nil } }
@@ -42,6 +43,14 @@ final class Store {
     var songs: [String: Product] = [:]
     /// The songs this Apple Account owns.
     var ownedSongs: Set<String> = []
+    /// Free songs this person has taken (kept on this device).
+    var takenFree: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "feel.freeSongs") ?? [])
+    func owns(_ song: Original) -> Bool { ownedSongs.contains(song.id) || takenFree.contains(song.id) }
+    func takeFree(_ song: Original) {
+        guard song.free else { return }
+        takenFree.insert(song.id)
+        UserDefaults.standard.set(Array(takenFree), forKey: "feel.freeSongs")
+    }
 
     /// The monthly subscription.
     var product: Product?

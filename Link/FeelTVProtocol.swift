@@ -98,6 +98,10 @@ struct MirrorState: Codable, Equatable {
     /// The song's film is open on the iPhone (pulled down): Feel TV shows it too. Nil from
     /// older builds.
     var film: Bool? = nil
+    /// The goals on the back of the card, and how many times the song has come round; Feel TV
+    /// shows the goal like a film's title at the start of each lap. Nil from older builds.
+    var goals: [String]? = nil
+    var lap: Int? = nil
 }
 
 /// One TCP connection carries frames: a 4-byte big-endian length, one type byte, then the payload.

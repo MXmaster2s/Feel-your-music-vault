@@ -66,7 +66,7 @@ Feel is a music player first, and every moving thing in it is decided by the mus
 
 **4. The line round every button.** Touch a button or text and a line runs round its edge: 18% of the edge, one lap per `L`, where `L` is the beat length halved while it is over 0.9 s and doubled while it is under 0.45 s, so a lap always lands on the beat and never takes a second. On every beat the line widens from 2 to 3 points. Your goals' cards carry a comet instead: one lap takes the whole number of beats nearest to 4 seconds (`n = round(4 / beat)`: 8 beats at 120 a minute), and on every beat it is steered to the nearest of the `n` beat marks round the edge, the correction spread over the next frames so it never jumps. Its tail is 28 pieces over 34% of the edge, piece `k` at opacity `((k+1)/28)^1.8`, behind a soft glowing head; it rests when the song does. The Play ring fills in half the time the sound takes to reach the speaker (about 1 s for AirPlay), and empties backwards when you pause.
 
-**5. The loop.** On loop a second copy of the song waits in the queue, so the song starts again on the very next sample: no gap, no beat lost. Feel's own songs are cut on the beat: the whole song, then a piece from just after its opening, repeated. *Spark your curiosity, think like a child.* is at 144 beats a minute, so its piece is 16 beats, `16 × 60/144 = 6.667 s` (4.167 s to 10.833 s), repeated 36 times after the 60-second song: five minutes. Every cut is a 5 ms equal-power crossfade (`cos` out, `sin` in), too short to hear and long enough to never click.
+**5. The loop.** On loop a second copy of the song waits in the queue, so the song starts again on the very next sample: no gap, no beat lost. Feel's own songs are cut on the beat: the whole song, then a piece from just after its opening, repeated. *Spark* (free in Feel) is at 144 beats a minute, so its piece is 16 beats, `16 × 60/144 = 6.667 s` (4.167 s to 10.833 s), repeated 36 times after the 60-second song: five minutes. Every cut is a 5 ms equal-power crossfade (`cos` out, `sin` in), too short to hear and long enough to never click.
 
 **6. The film.** A song's film plays without sound, and film time = song time. Ten times a second Feel compares them and jumps the film when they are more than 0.12 s apart (under four frames), aiming 0.08 s ahead while playing so it lands where the song will be. A film longer than the song starts again when the song loops; a shorter one leaves the screen black until the song comes round. The film never goes out over AirPlay (a video would take the AirPlay device over and stop the song): Feel TV is sent its own copy, 256 KB at a time, each piece only when the one before has gone, and plays it by the same rule against the song's time as the iPhone shows it. Measured on simulators: the TV's frame within two frames of the iPhone's.
 
@@ -105,6 +105,16 @@ Then in Xcode:
 
 `Feel.storekit` lets you try the subscription in the simulator without the App Store.
 
+## Pick up the work
+
+[CHANGELOG.md](CHANGELOG.md) starts with where things stand and what is open. Then:
+
+1. Build both apps on simulators (above) and run the sync test: launch Feel with `-selfTestSync -quietTest`
+   while Feel TV runs on an Apple TV simulator; the result is in `selftest.log` in Feel's Documents folder.
+2. `-selfTestLights` checks that the lights change only on the song's hits.
+3. Feel's own songs (`Originals/`) and the sample song are not in this repository; without them the app
+   builds and plays your own MP3 files.
+
 ## Build it with an AI coding agent
 
 The code is written to be read by people and by AI coding agents alike: every file starts with what it is for, and the comments say *why*, not only *what*. To work on Feel with an agent such as [Claude Code](https://claude.com/claude-code):
@@ -133,6 +143,9 @@ The code is written to be read by people and by AI coding agents alike: every fi
 | `Feel/DelayMath.swift`, `Feel/DelayListener.swift` | The Feel TV delay: finding how late a sound arrives, and the listening steps through the microphone. |
 | `Feel/SelfTest.swift` | Debug builds only: tests started with a launch argument (`-selfTestSync`, `-selfTestListen`, `-selfTestLights`, `-selfTestDelay`; add `-quietTest` for no sound). |
 | `Link/SongItem.swift` | Opens a song with exact timing, on both devices. |
+| `Feel/SongFilm.swift` | The song's film: the pull-down from the Dynamic Island and the silent film kept on the song's time. |
+| `Feel/BeatRing.swift` | The line that runs round the goal card on the beat. |
+| `Feel/NotifyAsk.swift` | Asks for notifications only when Feel has a reason, and says the reason first. |
 | `Feel/HoleLights.swift` | The full-screen lights: which lights each pill shows, from the song's own hits. |
 | `Shared/FeelActivity.swift` | State shared by the app and its widgets, and the App Intents behind their buttons. |
 | `Shared/WidgetViews.swift` | The views of the Live Activity and the Home Screen widgets. |

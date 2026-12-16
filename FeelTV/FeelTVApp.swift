@@ -15,35 +15,49 @@ struct FeelTVApp: App {
 
 /// Feel on the TV: black, the turning record with the song's name, the three rows of lights.
 /// It opens with the same 2-second intro as the iPhone app, then the light plays once.
+///
+/// The same Feel as the iPhone, nothing added, told the way a big screen can: one continuous
+/// scene with no cuts (the record glides from the welcome into the player, the player is pulled
+/// into the film and back), lights with a soft glow, a reflection under the record, a slow camera
+/// that drifts while the song plays and settles when it stops, and the goal shown like a film's
+/// title at the start of each lap.
 struct TVView: View {
     var model: TVModel
     @State private var glowStage = 0
     @State private var showIntro = true
+    @Namespace private var stage
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 44) {
-                Text("Feel")
-                    .font(.system(size: 64, weight: .bold))
-                    .italic()
-                    .foregroundStyle(.white)
-                TVRecord(track: model.track.isEmpty ? "Feel" : model.track, angle: model.current * 200)
-                    .frame(width: 420, height: 420)
-                // No song from the iPhone yet: what to do, where the lights would be.
-                TVInstructions(connected: model.phoneConnected)
-            }
-            .padding(60)
-            .opacity(model.mirror == nil ? 1 : 0)
-            if model.mirror != nil {
-                TVMirror(model: model)
+            if model.mirror == nil {
+                VStack(spacing: 44) {
+                    Text("Feel")
+                        .font(.system(size: 64, weight: .bold))
+                        .italic()
+                        .foregroundStyle(.white)
+                    TVRecord(track: model.track.isEmpty ? "Feel" : model.track, angle: model.current * 200)
+                        .frame(width: 420, height: 420)
+                        .matchedGeometryEffect(id: "record", in: stage)
+                    // No song from the iPhone yet: what to do, where the lights would be.
+                    TVInstructions(connected: model.phoneConnected)
+                }
+                .padding(60)
+                .transition(.opacity)
+            } else {
+                // Pulled into the film: the player grows past the screen and goes soft as the
+                // film comes forward, and comes back the same way.
+                TVMirror(model: model, stage: stage)
+                    .scaleEffect(model.showFilm ? 1.22 : 1)
+                    .blur(radius: model.showFilm ? 28 : 0)
+                    .opacity(model.showFilm ? 0 : 1)
                     .transition(.opacity)
             }
             // The song's film, while it is open on the iPhone: the whole screen, no sound of
             // its own, on the song's time. The song keeps playing where it plays.
             if model.showFilm {
                 TVFilm(model: model)
-                    .transition(.opacity)
+                    .transition(.scale(scale: 0.82).combined(with: .opacity))
                     .zIndex(0.5)
             }
             glowLayer
@@ -52,7 +66,8 @@ struct TVView: View {
             }
         }
         .onChange(of: model.glow) { arrive() }
-        .animation(.easeInOut(duration: 0.6), value: model.showFilm)
+        .animation(.spring(duration: 0.9, bounce: 0.08), value: model.showFilm)
+        .animation(.spring(duration: 1.1, bounce: 0.1), value: model.mirror == nil)
         .task {
             // The intro for 2 seconds (as on the iPhone), then the light, once per fresh start.
             try? await Task.sleep(for: .seconds(2))
@@ -120,12 +135,29 @@ struct TVView: View {
 }
 
 /// The record, as in the iPhone app: black with grooves and a white label with the song's name.
+/// On the TV the light catches its grooves (a sheen that stays still while the record turns) and
+/// it stands on a dark floor that reflects it.
 struct TVRecord: View {
     var track: String
     var angle: Double
     var body: some View {
         GeometryReader { geo in
             let d = min(geo.size.width, geo.size.height)
+            disc(d)
+                .shadow(color: .white.opacity(0.08), radius: 30)
+                .background(alignment: .top) {
+                    disc(d)
+                        .scaleEffect(x: 1, y: -1)
+                        .mask(LinearGradient(colors: [.white.opacity(0.22), .clear],
+                                             startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.42)))
+                        .offset(y: d + 14)
+                        .accessibilityHidden(true)
+                }
+        }
+    }
+
+    private func disc(_ d: CGFloat) -> some View {
+        ZStack {
             ZStack {
                 Circle().fill(Color(white: 0.06))
                 ForEach(0..<22, id: \.self) { i in
@@ -142,10 +174,16 @@ struct TVRecord: View {
                     .minimumScaleFactor(0.5)
                     .frame(width: d * 0.3)
             }
-            .frame(width: d, height: d)
             .rotationEffect(.degrees(angle))
-            .shadow(color: .white.opacity(0.08), radius: 30)
+            // The light on the grooves: still, as the record turns under it.
+            Circle()
+                .fill(AngularGradient(colors: [.clear, .white.opacity(0.09), .clear, .clear,
+                                               .white.opacity(0.06), .clear, .clear],
+                                      center: .center, angle: .degrees(-30)))
+                .mask(Circle().strokeBorder(lineWidth: d * 0.31))
+                .blendMode(.plusLighter)
         }
+        .frame(width: d, height: d)
     }
 }
 
@@ -162,7 +200,15 @@ struct TVLights: View {
                         Circle()
                             .fill(on ? Color.white : Color(white: 0.16))
                             .frame(width: 30, height: 30)
-                            .shadow(color: on ? .white.opacity(0.8) : .clear, radius: 10)
+                            .background {
+                                // The glow: a soft light around each one that is on.
+                                Circle().fill(.white)
+                                    .frame(width: 30, height: 30)
+                                    .blur(radius: 16)
+                                    .opacity(on ? 0.85 : 0)
+                                    .blendMode(.plusLighter)
+                            }
+                            .animation(.easeOut(duration: 0.14), value: on)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -180,20 +226,27 @@ struct TVLights: View {
 /// (turning over like on the iPhone), the record, time, loop, lights, volume and the grid.
 struct TVMirror: View {
     var model: TVModel
+    var stage: Namespace.ID
     var body: some View {
         let m = model.mirror
         let flipped = m?.flipped ?? false
-        ZStack {
-            TVPlayerSide(model: model)
-                .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-                .opacity(flipped ? 0 : 1)
-            TVNoteSide(model: model)
-                .rotation3DEffect(.degrees(flipped ? 0 : -180), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-                .opacity(flipped ? 1 : 0)
+        let playing = model.isPlaying || m?.isPlaying == true
+        DriftStage(on: playing) {
+            ZStack {
+                TVPlayerSide(model: model, stage: stage)
+                    .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+                    .opacity(flipped ? 0 : 1)
+                TVNoteSide(model: model)
+                    .rotation3DEffect(.degrees(flipped ? 0 : -180), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+                    .opacity(flipped ? 1 : 0)
+            }
+            .animation(.spring(duration: 0.6), value: flipped)
         }
-        .animation(.spring(duration: 0.6), value: flipped)
         .padding(.horizontal, 90)
         .padding(.vertical, 60)
+        .overlay {
+            TVTitleCard(goals: m?.goals ?? [], lap: m?.lap ?? 0, playing: playing && !model.showFilm)
+        }
         .overlay(alignment: .bottom) {
             // Updates stopped (the iPhone locked, left the Wi-Fi, or Feel closed): say so, rather
             // than show a screen that looks frozen.
@@ -227,6 +280,7 @@ private func clock(_ t: Double) -> String {
 
 struct TVPlayerSide: View {
     var model: TVModel
+    var stage: Namespace.ID
     var body: some View {
         TimelineView(.animation(paused: !(model.isPlaying || (model.mirror?.isPlaying ?? false)))) { ctx in
             let m = model.mirror
@@ -235,6 +289,7 @@ struct TVPlayerSide: View {
             HStack(spacing: 90) {
                 TVRecord(track: (m?.track).map { $0.isEmpty ? "Feel" : $0 } ?? "Feel", angle: pos * 200)
                     .frame(width: 600, height: 600)
+                    .matchedGeometryEffect(id: "record", in: stage)
                 VStack(alignment: .leading, spacing: 30) {
                     Text("Feel").font(.system(size: 56, weight: .bold)).italic().foregroundStyle(.white)
                     Text(m?.track ?? "")
@@ -322,6 +377,7 @@ struct TVGrid: View {
             guard cols > 0 else { return }
             let w = size.width / CGFloat(cols), h = size.height / CGFloat(rows)
             let head = min(max(progress, 0), 1) * Double(cols)
+            var bright: [(CGRect, Double)] = []
             for c in 0..<cols {
                 for r in 0..<rows {
                     let band = rows - 1 - r
@@ -342,9 +398,20 @@ struct TVGrid: View {
                     }
                     let rect = CGRect(x: CGFloat(c) * w + 1, y: CGFloat(r) * h + 1, width: w - 2, height: h - 2)
                     ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(white: min(b, 1))))
+                    if b > 0.5 { bright.append((rect, b)) }
                 }
             }
             let x = size.width * min(max(progress, 0), 1)
+            // The glow: the brightest cells and the line light the screen around them.
+            ctx.drawLayer { glow in
+                glow.addFilter(.blur(radius: 7))
+                glow.blendMode = .plusLighter
+                for (rect, b) in bright {
+                    glow.fill(Path(roundedRect: rect.insetBy(dx: -2, dy: -2), cornerRadius: 3),
+                              with: .color(Color(white: min((b - 0.5) * 1.4, 0.7))))
+                }
+                glow.fill(Path(CGRect(x: x - 4, y: 0, width: 8, height: size.height)), with: .color(.red.opacity(0.75)))
+            }
             ctx.fill(Path(CGRect(x: x - 1.5, y: 0, width: 3, height: size.height)), with: .color(.red))
         }
     }
@@ -575,6 +642,89 @@ struct TVFilmPlayer: UIViewRepresentable {
             }
             if playing && p.rate == 0 { p.play() }
             if !playing && p.rate != 0 { p.pause() }
+        }
+    }
+}
+
+/// A slow camera: while the song plays the scene drifts and breathes a little, like a shot held
+/// on a slow dolly; when it stops the camera settles back to rest. Only the camera moves: the
+/// lights, the time and the words stay exactly on the song.
+struct DriftStage<Content: View>: View {
+    var on: Bool
+    @ViewBuilder var content: Content
+    @State private var amount = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: !on || reduceMotion)) { ctx in
+            content.modifier(Drift(amount: reduceMotion ? 0 : amount, t: ctx.date.timeIntervalSinceReferenceDate))
+        }
+        .onAppear { amount = on ? 1 : 0 }
+        .onChange(of: on) {
+            withAnimation(.easeInOut(duration: on ? 4 : 2.2)) { amount = on ? 1 : 0 }
+        }
+    }
+}
+
+private struct Drift: ViewModifier, Animatable {
+    var amount: Double
+    var t: Double
+    nonisolated var animatableData: Double {
+        get { amount }
+        set { amount = newValue }
+    }
+    func body(content: Content) -> some View {
+        let turn = 2 * Double.pi
+        content
+            .scaleEffect(1 + 0.022 * amount * (0.5 + 0.5 * sin(t * turn / 47)))
+            .offset(x: 18 * amount * sin(t * turn / 53), y: 10 * amount * sin(t * turn / 41))
+            .rotation3DEffect(.degrees(1.6 * amount * sin(t * turn / 61)), axis: (x: 0.25, y: 1, z: 0),
+                              perspective: 0.5)
+    }
+}
+
+/// The goal, like a film's title: at the start of each lap (the first play, and each time the
+/// song comes round) the screen dims and the goal stands in the middle for a few seconds.
+struct TVTitleCard: View {
+    var goals: [String]
+    var lap: Int
+    var playing: Bool
+    @State private var shown = false
+    @State private var lastLap = -1
+
+    var body: some View {
+        ZStack {
+            if shown && !goals.isEmpty {
+                LinearGradient(colors: [.black.opacity(0.96), .black.opacity(0.86), .black.opacity(0.96)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                VStack(spacing: 30) {
+                    Text(lap == 0 ? "your goal" : "lap \(lap + 1)")
+                        .font(.system(size: 26, weight: .semibold))
+                        .tracking(8)
+                        .textCase(.uppercase)
+                        .foregroundStyle(.white.opacity(0.5))
+                    ForEach(goals, id: \.self) { g in
+                        Text(g)
+                            .font(.system(size: goals.count > 1 ? 54 : 68, weight: .bold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .shadow(color: .white.opacity(0.25), radius: 24)
+                    }
+                }
+                .frame(maxWidth: 1400)
+                .transition(.opacity.combined(with: .scale(scale: 1.06)).combined(with: .offset(y: 12)))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(!shown)
+        .task(id: playing ? lap : -1) {
+            guard playing, !goals.isEmpty, lap != lastLap else { return }
+            lastLap = lap
+            withAnimation(.easeOut(duration: 1.4)) { shown = true }
+            try? await Task.sleep(for: .seconds(4.5))
+            withAnimation(.easeInOut(duration: 1.8)) { shown = false }
         }
     }
 }

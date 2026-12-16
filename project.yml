@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.0"
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "13"
 targets:
   Feel:
     type: application
@@ -71,7 +71,7 @@ targets:
           if [ -d "$SRCROOT/Originals" ]; then
             mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals"
             rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals"/*
-            cp "$SRCROOT"/Originals/*.m4a "$SRCROOT"/Originals/*.md "$SRCROOT"/Originals/*.mp4 "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals/"
+            cp "$SRCROOT"/Originals/*.mp3 "$SRCROOT"/Originals/*.md "$SRCROOT"/Originals/*.mp4 "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Originals/"
           fi
     # Settings > Apps > Feel shows the version and build, as "v2.0(12)": written into the
     # Settings page of the built app (the row whose key is feelVersion), so it is right before

@@ -1255,7 +1255,7 @@ private struct SongSearch: View {
                         Text("Songs by Rohit")
                     } footer: {
                         Text(store.canPay
-                             ? "Made by Rohit, Feel's maker, with ElevenLabs. Buy a song once and it is yours to loop in Feel for life. Tap the circle for a 15-second sample."
+                             ? "Made by Rohit, Feel's maker, with ElevenLabs. Spark is free: take it once and it is yours to loop in Feel for life. Tap the circle for a 15-second sample."
                              : "Purchases are turned off for this Apple Account (Screen Time or a managed device).")
                     }
                 }
@@ -1284,7 +1284,7 @@ private struct SongSearch: View {
     }
 
     @ViewBuilder private func originalRow(_ song: Store.Original) -> some View {
-        let owned = store.ownedSongs.contains(song.id)
+        let owned = store.owns(song)
         HStack(spacing: 12) {
             if owned {
                 Button {
@@ -1312,7 +1312,26 @@ private struct SongSearch: View {
                 .accessibilityLabel(sampling == song.id ? "Stop sample" : "Play 15-second sample of \(song.title)")
                 Text(song.title)
                 Spacer()
-                if let product = store.songs[song.id] {
+                if song.free {
+                    // Given away: the song's real App Store price struck through, then "Free".
+                    Button {
+                        stopSample()
+                        store.takeFree(song)
+                        dismiss()
+                        bought(song)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let product = store.songs[song.id] {
+                                Text(product.displayPrice).strikethrough().foregroundStyle(.secondary)
+                            }
+                            Text("Free").fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color.primary)
+                    .accessibilityLabel(store.songs[song.id].map { "\(song.title), usually \($0.displayPrice), free" } ?? "\(song.title), free")
+                } else if let product = store.songs[song.id] {
                     Button {
                         Task {
                             stopSample()
@@ -2805,7 +2824,8 @@ private struct MirrorSender: ViewModifier {
                     flipped: MirrorUI.shared.flipped, litWords: model.litWords,
                     showFreq: MirrorUI.shared.showFreq, soundOnTV: FeelTVLink.shared.soundOnTV,
                     onAirPlay: AVAudioRouteCheck.isAirPlay, noteScroll: MirrorUI.shared.noteScroll,
-                    masks: model.masks, film: MirrorUI.shared.filmOpen && model.currentFilm != nil)
+                    masks: model.masks, film: MirrorUI.shared.filmOpen && model.currentFilm != nil,
+                    goals: model.goals, lap: model.loopsCompleted)
     }
 
     /// The film is open on the iPhone: Feel TV gets its own copy, to show it on the song's time.
