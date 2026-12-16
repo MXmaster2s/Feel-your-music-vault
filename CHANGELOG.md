@@ -5,9 +5,9 @@ work: the top section says where things stand.
 
 ## Where things stand (16 Dec 2026)
 
-- **Feel 2.0 (13)** for iPhone is the build going to App Review. Feel 1.0 (3) was taken out of review
-  so 2.0 could go in its place.
-- **Feel TV 2.0 (13)** is in TestFlight for Apple TV. It is not on the App Store yet.
+- **Feel 2.0 (13)** for iPhone is attached to version 2.0 in App Store Connect, ready for review. Feel 1.0 (3)
+  was taken out of review so 2.0 could go in its place. Feel Monthly is $4.89 (India Rs 89).
+- **Feel TV 2.0 (13)** is in TestFlight for Apple TV (same app record, tvOS platform). It is not on the App Store yet.
 - **Checked on the simulators:** the Feel TV sync test (`-selfTestSync -quietTest`) keeps the TV within
   0.1 ms of the iPhone through seeks, delay changes, pause and the loop; Spark's Free button; the Feel TV
   goal title card, reflection and glow.
