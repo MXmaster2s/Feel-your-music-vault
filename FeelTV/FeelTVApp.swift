@@ -227,6 +227,11 @@ struct TVLights: View {
 struct TVMirror: View {
     var model: TVModel
     var stage: Namespace.ID
+    #if DEBUG
+    static let storeShots = CommandLine.arguments.contains("-storeShots")
+    #else
+    static let storeShots = false
+    #endif
     var body: some View {
         let m = model.mirror
         let flipped = m?.flipped ?? false
@@ -251,7 +256,9 @@ struct TVMirror: View {
             // Updates stopped (the iPhone locked, left the Wi-Fi, or Feel closed): say so, rather
             // than show a screen that looks frozen.
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                if ctx.date.timeIntervalSince(model.lastHeard) <= 4, !model.isPlaying, let m = model.mirror {
+                if TVMirror.storeShots {
+                    // Debug builds started with -storeShots: no hints, for App Store screenshots.
+                } else if ctx.date.timeIntervalSince(model.lastHeard) <= 4, !model.isPlaying, let m = model.mirror {
                     if !m.isPlaying {
                         TVHint(text: "Press Play/Pause on this remote, or play a song in Feel on your iPhone.")
                             .padding(.bottom, 30)
@@ -398,19 +405,19 @@ struct TVGrid: View {
                     }
                     let rect = CGRect(x: CGFloat(c) * w + 1, y: CGFloat(r) * h + 1, width: w - 2, height: h - 2)
                     ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(white: min(b, 1))))
-                    if b > 0.5 { bright.append((rect, b)) }
+                    if b > 0.72 { bright.append((rect, b)) }
                 }
             }
             let x = size.width * min(max(progress, 0), 1)
             // The glow: the brightest cells and the line light the screen around them.
             ctx.drawLayer { glow in
-                glow.addFilter(.blur(radius: 7))
+                glow.addFilter(.blur(radius: 3))
                 glow.blendMode = .plusLighter
                 for (rect, b) in bright {
-                    glow.fill(Path(roundedRect: rect.insetBy(dx: -2, dy: -2), cornerRadius: 3),
-                              with: .color(Color(white: min((b - 0.5) * 1.4, 0.7))))
+                    glow.fill(Path(roundedRect: rect, cornerRadius: 2),
+                              with: .color(Color(white: min((b - 0.72) * 1.2, 0.3))))
                 }
-                glow.fill(Path(CGRect(x: x - 4, y: 0, width: 8, height: size.height)), with: .color(.red.opacity(0.75)))
+                glow.fill(Path(CGRect(x: x - 3, y: 0, width: 6, height: size.height)), with: .color(.red.opacity(0.6)))
             }
             ctx.fill(Path(CGRect(x: x - 1.5, y: 0, width: 3, height: size.height)), with: .color(.red))
         }
@@ -444,6 +451,21 @@ struct TVNoteSide: View {
         return out
     }
 
+    /// Markdown emphasis (`_word_`, `*a few words*`) shown as italics, without the marks, as on
+    /// the iPhone.
+    static func emphasis(_ words: [String]) -> [(text: String, italic: Bool)] {
+        var inside = false
+        return words.map { w in
+            let starts = w.hasPrefix("_") || w.hasPrefix("*")
+            if starts { inside = true }
+            let italic = inside
+            let core = w.trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "_*")))
+            if core.hasSuffix("_") || core.hasSuffix("*") { inside = false }
+            let clean = w.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "*", with: "")
+            return (clean, italic)
+        }
+    }
+
     var body: some View {
         let lit = model.mirror?.litWords
         let all = lines
@@ -456,10 +478,14 @@ struct TVNoteSide: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(all) { line in
+                        let marked = Self.emphasis(line.words)
                         line.words.enumerated().reduce(Text("")) { acc, item in
                             let on = lit.map { line.before + item.offset < $0 } ?? true
-                            return acc + Text(item.offset == 0 ? item.element : " " + item.element)
+                            let word = marked[item.offset]
+                            var t = Text(item.offset == 0 ? word.text : " " + word.text)
                                 .foregroundColor(on ? .white : Color(white: 0.32))
+                            if word.italic { t = t.italic() }
+                            return acc + t
                         }
                         .font(.system(size: line.heading ? 44 : 36, weight: line.heading ? .bold : .regular))
                     }

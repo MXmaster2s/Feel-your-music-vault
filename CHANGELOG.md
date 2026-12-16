@@ -7,7 +7,8 @@ work: the top section says where things stand.
 
 - **Feel 2.0 (13)** for iPhone is attached to version 2.0 in App Store Connect, ready for review. Feel 1.0 (3)
   was taken out of review so 2.0 could go in its place. Feel Monthly is $4.89 (India Rs 89).
-- **Feel TV 2.0 (13)** is in TestFlight for Apple TV (same app record, tvOS platform). It is not on the App Store yet.
+- **Feel TV 2.0 (14)** is attached to the Apple TV version 2.0, ready for review with the iPhone 2.0, and in
+  TestFlight. Its privacy policy text (App Store Connect asks for one on Apple TV) is in App Information.
 - **Checked on the simulators:** the Feel TV sync test (`-selfTestSync -quietTest`) keeps the TV within
   0.1 ms of the iPhone through seeks, delay changes, pause and the loop; Spark's Free button; the Feel TV
   goal title card, reflection and glow.
@@ -19,6 +20,12 @@ work: the top section says where things stand.
 1. Watch App Review for 2.0 and answer any questions in App Store Connect.
 2. Try Feel TV 2.0 (13) from TestFlight on a real Apple TV: the film, the title card each lap, the drift.
 3. Songs *Mirror of Nobility* and *Sunlight Through the Trees* wait for their films before they are sold.
+
+## Feel TV 2.0 (14)
+
+- The song map's glow is tighter (no grey haze behind the line); `_word_` and `*words*` in a note show as
+  italics on the TV, without the marks.
+- Debug builds started with `-storeShots` hide Feel TV's hints, for App Store screenshots.
 
 ## 2.0 (13)
 
